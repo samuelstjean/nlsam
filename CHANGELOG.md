@@ -26,6 +26,7 @@
 - Documentation for all functions that were missing it
 - Fixed a crash when reporting a wrong `block_size` length in `nlsam_denoise`
 - Fixed a crash with `--split_shell` when there are more b0s than blocks to denoise
+- Fixed `im2col_nd` and `col2im_nd` accepting a negative overlap, ignoring the overlap of 4D arrays, failing to pad 4D arrays and writing past the end of the output for blocks which do not fit exactly; they now only accept 3D and 4D arrays
 - Fixed `cart2sphere` possibly returning uninitialized values for vectors (nearly) aligned with the z axis
 - Fixed the number of cores when the operating system cannot report it
 - Many new tests, bringing the test coverage of the python modules from 83% to 98%
