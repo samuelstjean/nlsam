@@ -100,6 +100,7 @@ def nlsam_denoise(data: npt.NDArray,
     dtype : np.float32 or np.float64, default np.float64
         Precision to use for inner computations. Note that np.float32 should only be used for
         very, very large datasets (that is, your ram starts swapping) as it can lead to numerical precision errors.
+        The dictionary is always learned in np.float64.
 
     verbose : bool, default False
         print useful messages.
@@ -272,7 +273,7 @@ def local_denoise(data: npt.NDArray,
         Only patches mostly inside the mask are used and reconstructed, and voxels outside the mask are set to 0
         in the output. Default is the whole volume.
     dtype : np.float32 or np.float64, default np.float64
-        Precision to use for inner computations.
+        Precision to use for inner computations, except the dictionary which is always learned in np.float64.
     n_cores : int, default -1
         Number of processes to use, -1 uses all of them.
     verbose : bool, default False
@@ -324,11 +325,13 @@ def local_denoise(data: npt.NDArray,
     axis = tuple(range(mask_col.ndim//2, mask_col.ndim))
     train_idx = np.sum(mask_col, axis=axis).ravel() > (np.prod(block_size[:-1]) / 2)
 
+    # The dictionary is always learned in float64, whatever dtype is: in float32, spams.trainDL left most atoms empty on macOS (arm64).
+    # Only the training patches are converted, the reconstruction below uses dtype.
     # Patches which are all zeros carry no information and can not be normalized, so they are not used for training
-    train_data = X[:, train_idx]
+    train_data = X[:, train_idx].astype(np.float64, copy=False)
     norms = np.linalg.norm(train_data, axis=0, keepdims=True)
     nonzero = norms[0] > 0
-    train_data = np.asfortranarray(train_data[:, nonzero] / norms[:, nonzero].astype(dtype, copy=False))
+    train_data = np.asfortranarray(train_data[:, nonzero] / norms[:, nonzero])
 
     # With fewer patches than atoms, some atoms are never used and the dictionary can not be normalized
     n_atoms = param_D['K']
@@ -352,8 +355,8 @@ def local_denoise(data: npt.NDArray,
                  f'and {np.sum(D_norms == 0)} empty atoms out of {n_atoms}.')
         raise ValueError(error)
 
-    D /= D_norms.astype(dtype, copy=False)
-    param_alpha['D'] = D
+    # spams needs the dictionary in the same precision as the patches it reconstructs
+    param_alpha['D'] = np.asfortranarray(D / D_norms, dtype=dtype)
 
     del train_idx, train_data, X, mask_col
 

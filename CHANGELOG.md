@@ -32,6 +32,7 @@
 - A clear error is now raised when the mask holds too few patches to learn the dictionary, instead of returning NaNs, and patches of zeros inside the mask are no longer used for training (they also produced NaNs)
 - Fixed the voxels at the edge of the mask being too dark (by about 40 to 60% on the test data): the blocks mostly outside the mask, which are not reconstructed, were averaged in as zeros
 - The denoised output is now 0 outside the mask, where it was previously a partial reconstruction from the blocks overlapping the edge of the mask
+- The dictionary is now always learned in float64, also with `--use_f32` (only the training patches are converted): in float32, the dictionary learning left most atoms empty on macOS (arm64), which were then divided by zero into NaN atoms
 - New `batchsize` parameter of `nlsam_denoise` and `local_denoise` (default 500) for the dictionary learning, reduced with a warning when fewer patches than one mini batch lie inside the mask, which made spams crash on Windows
 - Many new tests, bringing the test coverage of the python modules from 83% to 98%
 - The tests now write their outputs in a temporary folder instead of the installed package
