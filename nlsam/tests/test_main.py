@@ -1,4 +1,3 @@
-import os
 import sys
 import gzip
 import shutil
@@ -10,20 +9,41 @@ import pytest
 
 from pathlib import Path
 
-def prepare_datasets():
-    def unzip(zip, file):
-        with gzip.open(zip, 'rb') as f_in:
-            with open(file, 'wb') as f_out:
-                shutil.copyfileobj(f_in, f_out)
+from nlsam.smoothing import local_standard_deviation
 
-    zip_files = ['dwi_crop.nii.gz',
-                 'mask_crop.nii.gz',
-                 'sigma.nii.gz']
+# Each test runs the full command line script, these are the slowest tests by far
+pytestmark = pytest.mark.slow
 
-    for file in zip_files:
-        unzipped = file.removesuffix('.gz')
-        if os.path.isfile(file) and not os.path.isfile(unzipped):
-            unzip(file, unzipped)
+# Only read from, the tests write their outputs in a temporary folder instead of the installed package
+datasets = Path(__file__).parent / 'datasets'
+
+
+@pytest.fixture(scope='module')
+def inputs(tmp_path_factory):
+    """The test data with uncompressed copies and a sigma map, prepared once for all the tests of this file."""
+    folder = tmp_path_factory.mktemp('inputs')
+
+    for file in ['bvals', 'bvecs', 'dwi_crop.nii.gz', 'mask_crop.nii.gz', 'noise.nii.gz']:
+        shutil.copy(datasets / file, folder / file)
+
+    for file in ['dwi_crop.nii.gz', 'mask_crop.nii.gz']:
+        with gzip.open(folder / file, 'rb') as f_in, open(folder / file.removesuffix('.gz'), 'wb') as f_out:
+            shutil.copyfileobj(f_in, f_out)
+
+    # Some commands load a sigma map, so each test can run on its own and in any order
+    dwi = nib.load(folder / 'dwi_crop.nii.gz')
+    sigma = nib.Nifti1Image(local_standard_deviation(dwi.get_fdata(dtype=np.float32), n_cores=1), dwi.affine)
+    nib.save(sigma, folder / 'sigma.nii.gz')
+    nib.save(sigma, folder / 'sigma.nii')
+
+    return folder
+
+
+@pytest.fixture
+def workdir(tmp_path, inputs):
+    """A fresh copy of the test data for each test, where the outputs are written."""
+    shutil.copytree(inputs, tmp_path, dirs_exist_ok=True)
+    return tmp_path
 
 
 commands = [
@@ -45,18 +65,15 @@ commands = [
     ('nlsam_denoising', 'dwi_crop.nii.gz', 'dwi_nlsam.nii.gz', 'bvals', 'bvecs', '-m', 'mask_crop.nii.gz', '-f', '--verbose', '--no_denoising')
     ]
 
-cwd = Path(__file__).parent / Path("datasets")
 
 @pytest.mark.parametrize('command', commands)
-def test_script(command):
-    os.chdir(cwd)
-    prepare_datasets()
-    subprocess.run(command, cwd=cwd, check=True)
+def test_script(command, workdir):
+    subprocess.run(command, cwd=workdir, check=True)
 
 
-def _cli(*args, cwd=cwd):
-    """Run nlsam_denoising with the test dataset, returning the completed process."""
-    return subprocess.run(('nlsam_denoising', str(cwd / 'dwi_crop.nii.gz'), *args), cwd=cwd, capture_output=True, text=True)
+def _cli(workdir, *args):
+    """Run nlsam_denoising on the test dataset in workdir, returning the completed process."""
+    return subprocess.run(('nlsam_denoising', 'dwi_crop.nii.gz', *args), cwd=workdir, capture_output=True, text=True)
 
 
 @pytest.mark.parametrize('args, message', [
@@ -66,19 +83,19 @@ def _cli(*args, cwd=cwd):
     (('-N', 'mask_crop.nii.gz', '--noise_est', 'local_std'), 'You need to pass --load_sigma'),
     (('-N', 'auto', '--load_sigma', 'noise.nii.gz', '--noise_maps', 'noise.nii.gz'), 'You need to pass -N explicitly when using --load_sigma'),
     ])
-def test_script_parser_errors(tmp_path, args, message):
-    out = tmp_path / 'out.nii.gz'
-    result = _cli(str(out), 'bvals', 'bvecs', '-m', 'mask_crop.nii.gz', *args)
+def test_script_parser_errors(workdir, args, message):
+    out = workdir / 'out.nii.gz'
+    result = _cli(workdir, str(out), 'bvals', 'bvecs', '-m', 'mask_crop.nii.gz', *args)
 
     assert result.returncode == 2
     assert message in result.stderr
     assert not out.exists()
 
 
-def test_script_no_overwrite(tmp_path):
-    out = tmp_path / 'out.nii.gz'
+def test_script_no_overwrite(workdir):
+    out = workdir / 'out.nii.gz'
     out.touch()
-    result = _cli(str(out), 'bvals', 'bvecs', '-m', 'mask_crop.nii.gz')
+    result = _cli(workdir, str(out), 'bvals', 'bvecs', '-m', 'mask_crop.nii.gz')
 
     assert result.returncode == 2
     assert 'already exists' in result.stderr
@@ -90,29 +107,29 @@ def test_script_no_overwrite(tmp_path):
     (('--gamma', '0'), 'gamma should be positive'),
     (('--block_size', '3,3'), 'Block shape'),
     ])
-def test_script_value_errors(tmp_path, args, message):
-    out = tmp_path / 'out.nii.gz'
-    result = _cli(str(out), 'bvals', 'bvecs', '-m', 'mask_crop.nii.gz', *args)
+def test_script_value_errors(workdir, args, message):
+    out = workdir / 'out.nii.gz'
+    result = _cli(workdir, str(out), 'bvals', 'bvecs', '-m', 'mask_crop.nii.gz', *args)
 
     assert result.returncode != 0
     assert message in result.stderr
 
 
-def test_script_sigma_and_N_volumes(tmp_path):
-    # 4D sigma is reduced to 3D, N given as a volume, split options, no stabilization output check
-    sigma = nib.load(cwd / 'noise.nii.gz')
-    sigma_4D = tmp_path / 'sigma_4D.nii.gz'
-    N_map = tmp_path / 'N.nii.gz'
+def test_script_sigma_and_N_volumes(workdir):
+    # 4D sigma is reduced to 3D, N given as a volume, split options
+    sigma = nib.load(workdir / 'noise.nii.gz')
+    sigma_4D = workdir / 'sigma_4D.nii.gz'
+    N_map = workdir / 'N.nii.gz'
     nib.save(nib.Nifti1Image(np.repeat(sigma.get_fdata()[..., None] + 1, 41, axis=-1), sigma.affine), sigma_4D)
     nib.save(nib.Nifti1Image(np.ones(sigma.shape), sigma.affine), N_map)
 
-    out = tmp_path / 'out.nii.gz'
-    log = tmp_path / 'log.txt'
-    result = _cli(str(out), 'bvals', 'bvecs', '-m', 'mask_crop.nii.gz', '-N', str(N_map), '--load_sigma', str(sigma_4D),
+    out = workdir / 'out.nii.gz'
+    log = workdir / 'log.txt'
+    result = _cli(workdir, str(out), 'bvals', 'bvecs', '-m', 'mask_crop.nii.gz', '-N', str(N_map), '--load_sigma', str(sigma_4D),
                   '--split_b0s', '--split_shell', '--cores', '1', '--log', str(log))
 
     assert result.returncode == 0, result.stderr
-    assert nib.load(out).shape == nib.load(cwd / 'dwi_crop.nii.gz').shape
+    assert nib.load(out).shape == nib.load(workdir / 'dwi_crop.nii.gz').shape
     assert 'was downcasted to 3D' in log.read_text()
     assert 'Data will be split in neighborhoods for each shells separately' in log.read_text()
 

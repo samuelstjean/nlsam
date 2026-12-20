@@ -33,6 +33,7 @@
 - Fixed the voxels at the edge of the mask being too dark (by about 40 to 60% on the test data): the blocks mostly outside the mask, which are not reconstructed, were averaged in as zeros
 - The denoised output is now 0 outside the mask, where it was previously a partial reconstruction from the blocks overlapping the edge of the mask
 - Many new tests, bringing the test coverage of the python modules from 83% to 98%
+- The tests now write their outputs in a temporary folder instead of the installed package
 
 ## [1.0] - 2025-11-17
 

@@ -49,6 +49,12 @@ nlsam_denoising = "nlsam.script:main_workaround_joblib"
 skip = ["*musllinux*", "cp3??t-*"]
 archs = ["auto64"]
 test-requires = ["pytest"]
+# The abi3 wheel built for python 3.12 is reused and tested on every later python version:
+# the slow tests of the command line script only run once, on python 3.12
+test-command = "python -m pytest --pyargs nlsam --verbose -m \"not slow\""
+
+[[tool.cibuildwheel.overrides]]
+select = "cp312-*"
 test-command = "python -m pytest --pyargs nlsam --verbose"
 
 [tool.mypy]

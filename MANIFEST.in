@@ -5,6 +5,6 @@ include nlsam/*.pyx
 include nlsam/*.pyi
 include nlsam/py.typed
 exclude nlsam/*.c
-graft example/*
-graft docs/*
-graft nlsam/tests/datasets/*
+graft example
+graft docs
+graft nlsam/tests/datasets
