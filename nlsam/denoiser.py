@@ -65,7 +65,7 @@ def nlsam_denoise(data: npt.NDArray,
     Optional parameters
     -------------------
     mask : ndarray, default None
-        Restrict computations to voxels inside the mask to reduce runtime.
+        Restrict computations to voxels inside the mask to reduce runtime. Voxels outside the mask are set to 0 in the output.
 
     is_symmetric : bool, default False
         If True, assumes that for each coordinate (x, y, z) in bvecs,
@@ -110,6 +110,12 @@ def nlsam_denoise(data: npt.NDArray,
     -----------
     data_denoised : ndarray
         The denoised dataset
+
+    Raises
+    ------
+    ValueError
+        If the inputs have incompatible shapes or invalid values, or if the mask holds too few
+        non zero patches to learn the dictionary (at least 2 * prod(block_size) are needed).
     """
 
     if verbose:
@@ -255,7 +261,8 @@ def local_denoise(data: npt.NDArray,
     n_iter : int, default 10
         Maximum number of iterations for the reweighted l1 solver.
     mask : ndarray, 3D, optional
-        Only patches mostly inside the mask are used and reconstructed. Default is the whole volume.
+        Only patches mostly inside the mask are used and reconstructed, and voxels outside the mask are set to 0
+        in the output. Default is the whole volume.
     dtype : np.float32 or np.float64, default np.float64
         Precision to use for inner computations.
     n_cores : int, default -1
@@ -269,6 +276,12 @@ def local_denoise(data: npt.NDArray,
     -------
     data_subset : ndarray, float32, same shape as data
         The denoised volumes.
+
+    Raises
+    ------
+    ValueError
+        If there are not enough non zero patches inside the mask to learn the dictionary,
+        which needs at least 2 * prod(block_size) of them.
     """
     if verbose:
         logger.setLevel(logging.INFO)
@@ -300,11 +313,27 @@ def local_denoise(data: npt.NDArray,
     axis = tuple(range(mask_col.ndim//2, mask_col.ndim))
     train_idx = np.sum(mask_col, axis=axis).ravel() > (np.prod(block_size[:-1]) / 2)
 
-    train_data = np.asfortranarray(X[:, train_idx])
-    train_data /= np.linalg.norm(train_data, axis=0, keepdims=True).astype(dtype, copy=False)
+    # Patches which are all zeros carry no information and can not be normalized, so they are not used for training
+    train_data = X[:, train_idx]
+    norms = np.linalg.norm(train_data, axis=0, keepdims=True)
+    nonzero = norms[0] > 0
+    train_data = np.asfortranarray(train_data[:, nonzero] / norms[:, nonzero].astype(dtype, copy=False))
+
+    # With fewer patches than atoms, some atoms are never used and the dictionary can not be normalized
+    n_atoms = param_D['K']
+    error = (f'Only {train_data.shape[1]} non zero patches lie inside the mask to learn a dictionary of {n_atoms} atoms, '
+             f'but at least {n_atoms} are needed. Use a larger mask or a smaller block size.')
+
+    if train_data.shape[1] < n_atoms:
+        raise ValueError(error)
 
     D = spams.trainDL(train_data, **param_D)
-    D /= np.linalg.norm(D, axis=0, keepdims=True).astype(dtype, copy=False)
+    D_norms = np.linalg.norm(D, axis=0, keepdims=True)
+
+    if not (np.all(np.isfinite(D)) and np.all(D_norms > 0)):
+        raise ValueError(error)
+
+    D /= D_norms.astype(dtype, copy=False)
     param_alpha['D'] = D
 
     del train_idx, train_data, X, mask_col
@@ -341,6 +370,9 @@ def local_denoise(data: npt.NDArray,
         divider[current_slice] += 1
 
     data_subset /= divider
+
+    # Voxels outside the mask are not denoised, even if a block of the mask overlaps them
+    data_subset[np.logical_not(mask)] = 0
     return data_subset
 
 
@@ -461,7 +493,9 @@ def processer(data: npt.NDArray,
         alpha_old[:] = alpha
         W[:] = 1 / (np.abs(alpha_old**tau) + eps)
 
-    weights = np.ones(X_full_shape[1], dtype=dtype)
+    # Blocks mostly outside the mask are not reconstructed, so they get no weight in the average.
+    # Otherwise they would count as zeros and darken the voxels inside the mask they overlap with.
+    weights = np.zeros(X_full_shape[1], dtype=dtype)
     weights[train_idx] = 1 / (np.sum(alpha != 0, axis=0) + 1)
     X = np.zeros(X_full_shape, dtype=dtype, order='F')
     X[:, train_idx] = D @ alpha
@@ -469,4 +503,7 @@ def processer(data: npt.NDArray,
     out = col2im_nd(X, block_size, orig_shape, overlap, weights)
     del X, W, alpha, alpha_old
 
+    # Voxels covered only by blocks which were not reconstructed have no estimate (0/0 in the average), they are set to 0.
+    # The reconstructed blocks are always finite, so this is the only source of nans.
+    out[np.isnan(out)] = 0
     return out

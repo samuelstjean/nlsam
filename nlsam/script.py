@@ -87,7 +87,7 @@ def buildArgsParser() -> argparse.ArgumentParser:
                            help='Number of angular neighbors used for denoising.')
 
     optionals.add_argument('-m', '--mask', metavar='file', required=True,
-                           help='Path to a binary mask. Only the data inside the mask will be reconstructed and used for estimation.\n'
+                           help='Path to a binary mask. Only the data inside the mask will be reconstructed and used for estimation, voxels outside the mask are set to 0.\n'
                            'This is now a required input to prevent sampling (and reconstructing) background noise instead of the data.')
 
     optionals.add_argument('--b0_threshold', metavar='int', default=10, type=int,

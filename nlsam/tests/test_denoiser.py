@@ -6,7 +6,8 @@ import pytest
 from numpy.testing import assert_allclose, assert_equal
 
 from nlsam.angular_tools import read_bvals_bvecs
-from nlsam.denoiser import nlsam_denoise, processer
+from nlsam.denoiser import local_denoise, nlsam_denoise, processer
+from nlsam.utils import col2im_nd, im2col_nd
 
 datasets = Path(__file__).parent / 'datasets'
 rng = np.random.default_rng(1234)
@@ -16,8 +17,8 @@ rng = np.random.default_rng(1234)
 def small_dataset():
     """A small crop of the test dataset with added gaussian noise, returned with its noiseless version.
 
-    There must be more patches inside the mask than atoms in the dictionary (2 * patch size),
-    otherwise some atoms are never used and the dictionary normalization gives nans.
+    There must be at least as many patches inside the mask as atoms in the dictionary (2 * patch size),
+    otherwise the dictionary can not be learned and nlsam_denoise raises an error.
     """
     data = nib.load(datasets / 'dwi_crop.nii.gz').get_fdata(dtype=np.float32)[:, :, 14:34]
     mask = nib.load(datasets / 'mask_crop.nii.gz').get_fdata().astype(bool)[:, :, 14:34]
@@ -77,7 +78,8 @@ def test_nlsam_denoise_many_b0s(small_dataset, split_shell):
 
 def test_nlsam_denoise_more_b0s_than_blocks():
     # 6 b0s, but only 4 dwis in 2 groups once subsampled
-    shape = (6, 6, 6)
+    # 9**3 voxels give enough patches to learn the 2 * 3**3 * 2 atoms of the dictionary
+    shape = (9, 9, 9)
     bvals = np.array([0] * 6 + [1000] * 4)
     bvecs = np.vstack((np.zeros((6, 3)), np.eye(3), [[1, 1, 0]]))
     data = rng.uniform(50, 100, shape + (bvals.size,))
@@ -90,6 +92,7 @@ def test_nlsam_denoise_more_b0s_than_blocks():
     data = data[..., 2:]
     denoised = nlsam_denoise(data, sigma, bvals[2:], bvecs[2:], (3, 3, 3, 2), split_b0s=True, subsample=False, n_cores=1)
     assert denoised.shape == data.shape
+    assert np.all(np.isfinite(denoised))
 
 
 def test_nlsam_denoise_errors():
@@ -141,3 +144,77 @@ def test_processer():
     assert out.shape == data[current_slice].shape
     assert np.all(np.isfinite(out))
     assert np.any(out != 0)
+
+
+def test_nlsam_denoise_too_few_patches(small_dataset):
+    data, noisy, sigma, mask, bvals, bvecs = small_dataset
+
+    # 8 slices of this mask do not have enough patches for a dictionary of 2 * 3 * 3 * 3 * 6 atoms
+    with pytest.raises(ValueError, match='non zero patches lie inside the mask'):
+        nlsam_denoise(noisy[:, :, :8].copy(), sigma[:, :, :8], bvals, bvecs, (3, 3, 3, 5), mask=mask[:, :, :8], n_cores=1)
+
+    # same thing with an empty mask
+    with pytest.raises(ValueError, match='Only 0 non zero patches'):
+        nlsam_denoise(noisy.copy(), sigma, bvals, bvecs, (3, 3, 3, 5), mask=np.zeros_like(mask), n_cores=1)
+
+
+def test_nlsam_denoise_zero_patches(small_dataset):
+    # patches of zeros inside the mask (e.g. zero filled voxels) are not used for training and stay zero
+    data, noisy, sigma, mask, bvals, bvecs = small_dataset
+    noisy = noisy.copy()
+    noisy[:4, :4, :4] = 0
+    mask = np.ones_like(mask)
+
+    denoised = nlsam_denoise(noisy, sigma, bvals, bvecs, (3, 3, 3, 5), mask=mask, n_cores=1)
+
+    assert np.all(np.isfinite(denoised))
+    assert_equal(denoised[:2, :2, :2], 0)
+
+
+def test_local_denoise_mask_edges():
+    # Blocks mostly outside the mask are not reconstructed, they must not darken the voxels of the mask they overlap with
+    data = nib.load(datasets / 'dwi_crop.nii.gz').get_fdata(dtype=np.float32)[:, :, 14:34, :6]
+    mask = nib.load(datasets / 'mask_crop.nii.gz').get_fdata().astype(bool)[:, :, 14:34]
+    sigma = 0.1 * np.median(data[mask][:, 1:])
+    noisy = (data + rng.normal(0, sigma, data.shape)).astype(np.float32)
+
+    block_size = np.array((3, 3, 3, 6))
+    overlap = block_size - 1
+    denoised = local_denoise(noisy, block_size, overlap, np.full(mask.shape, sigma**2, dtype=np.float32), mask=mask, n_cores=1, gamma=3.)
+
+    # fraction of the blocks covering each voxel which are not reconstructed
+    blocks_mask = im2col_nd(mask, block_size[:-1], overlap[:-1])
+    dropped = (blocks_mask.sum(axis=0) <= blocks_mask.shape[0] / 2).astype(np.float64)
+    dropped = col2im_nd(np.broadcast_to(dropped, blocks_mask.shape).copy(), block_size[:-1], mask.shape, overlap[:-1])
+
+    interior = mask & (dropped == 0)
+    edges = mask & (dropped > 0)
+    assert edges.sum() > 20
+
+    ratio_interior = denoised[interior][:, 1:].mean() / data[interior][:, 1:].mean()
+    ratio_edges = denoised[edges][:, 1:].mean() / data[edges][:, 1:].mean()
+    # the edges were about 50% darker when the dropped blocks counted as zeros
+    assert ratio_edges > 0.75
+    assert abs(ratio_edges - ratio_interior) < 0.15
+
+    assert np.all(np.isfinite(denoised))
+    assert_equal(denoised[~mask], 0)
+
+
+@pytest.mark.parametrize('dtype', [np.uint8, np.int64, np.float32])
+def test_local_denoise_mask_dtype(dtype):
+    # a 0/1 mask of any type gives the same result as a boolean mask (the command line script converts it to bool)
+    data = nib.load(datasets / 'dwi_crop.nii.gz').get_fdata(dtype=np.float32)[:, :, 14:34, :6]
+    mask = nib.load(datasets / 'mask_crop.nii.gz').get_fdata().astype(bool)[:, :, 14:34]
+    block_size = np.array((3, 3, 3, 6))
+    variance = np.ones(mask.shape, dtype=np.float32)
+
+    # same random draws for both runs, the denoiser itself uses the module rng
+    import nlsam.denoiser
+    state = nlsam.denoiser.rng.bit_generator.state
+    expected = local_denoise(data, block_size, block_size - 1, variance, mask=mask, n_cores=1, gamma=3.)
+    nlsam.denoiser.rng.bit_generator.state = state
+    denoised = local_denoise(data, block_size, block_size - 1, variance, mask=mask.astype(dtype), n_cores=1, gamma=3.)
+
+    assert_allclose(denoised, expected, rtol=1e-5, atol=1e-3)
+    assert_equal(denoised[~mask], 0)

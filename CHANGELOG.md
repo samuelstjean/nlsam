@@ -29,6 +29,9 @@
 - Fixed `im2col_nd` and `col2im_nd` accepting a negative overlap, ignoring the overlap of 4D arrays, failing to pad 4D arrays and writing past the end of the output for blocks which do not fit exactly; they now only accept 3D and 4D arrays
 - Fixed `cart2sphere` possibly returning uninitialized values for vectors (nearly) aligned with the z axis
 - Fixed the number of cores when the operating system cannot report it
+- A clear error is now raised when the mask holds too few patches to learn the dictionary, instead of returning NaNs, and patches of zeros inside the mask are no longer used for training (they also produced NaNs)
+- Fixed the voxels at the edge of the mask being too dark (by about 40 to 60% on the test data): the blocks mostly outside the mask, which are not reconstructed, were averaged in as zeros
+- The denoised output is now 0 outside the mask, where it was previously a partial reconstruction from the blocks overlapping the edge of the mask
 - Many new tests, bringing the test coverage of the python modules from 83% to 98%
 
 ## [1.0] - 2025-11-17
