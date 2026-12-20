@@ -8,7 +8,7 @@
 - New noise estimation method `--noise_est auto_maxlk`, same as `auto` but using a maximum likelihood estimator
 - `--save_stab` is renamed to `--save_stabilization` (the old spelling still works as a shortcut)
 - The command line help now shows the default value of each option
-- numpy 1.26.4 or higher and scipy 1.17 or higher are now required
+- numpy 2.0 or higher and scipy 1.17 or higher are now required
 - Prebuilt wheels and standalone binaries for Intel macs are no longer provided
 - The documentation is now generated with pdoc and hosted on GitHub Pages instead of readthedocs
 - Some internal modernisation of the denoiser and the tests

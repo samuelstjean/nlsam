@@ -37,12 +37,17 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Test against oldest supported numpy version
+      - name: Test against oldest supported numpy and scipy versions
         shell: bash
         run: |
-            python -m pip install ./wheelhouse/*cp312*.whl
-            python -m pip install numpy==1.26.4 scipy==1.17 pytest
-            pytest --pyargs nlsam --verbose -m "not slow"
+            # Installed together so pip picks dependencies compatible with the oldest versions,
+            # and pip check fails the step on any conflict instead of only printing it
+            python -m pip install ./wheelhouse/*cp312*.whl numpy==2.0.0 scipy==1.17.0 pytest
+            python -m pip check
+            # Run outside the repository, where the nlsam source folder (without the compiled modules)
+            # would be imported instead of the installed wheel
+            cd "$RUNNER_TEMP"
+            python -m pytest --pyargs nlsam --verbose -m "not slow"
 
       - uses: actions/upload-artifact@v7
         with:
