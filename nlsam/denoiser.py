@@ -19,13 +19,16 @@ from joblib import Parallel, delayed
 from tqdm.autonotebook import tqdm
 
 logger = logging.getLogger('nlsam')
+
+type IntSequence = Sequence[int] | npt.NDArray[np.integer]
+"""Block size or overlap, as a sequence of int or an integer array."""
 rng = np.random.default_rng()
 
 def nlsam_denoise(data: npt.NDArray,
                   sigma: npt.NDArray,
                   bvals: npt.NDArray,
                   bvecs: npt.NDArray,
-                  block_size: Sequence[int] | npt.NDArray[np.integer],
+                  block_size: IntSequence,
                   mask: npt.NDArray | None = None,
                   is_symmetric: bool = False,
                   n_cores: int = -1,
@@ -224,8 +227,8 @@ def nlsam_denoise(data: npt.NDArray,
     return data_denoised
 
 def local_denoise(data: npt.NDArray,
-                  block_size: Sequence[int] | npt.NDArray[np.integer],
-                  overlap: Sequence[int] | npt.NDArray[np.integer],
+                  block_size: IntSequence,
+                  overlap: IntSequence,
                   variance: npt.NDArray,
                   n_iter: int = 10,
                   mask: npt.NDArray | None = None,
@@ -344,8 +347,8 @@ def local_denoise(data: npt.NDArray,
 def processer(data: npt.NDArray,
               mask: npt.NDArray,
               variance: npt.NDArray,
-              block_size: Sequence[int] | npt.NDArray[np.integer],
-              overlap: Sequence[int] | npt.NDArray[np.integer],
+              block_size: IntSequence,
+              overlap: IntSequence,
               param_alpha: dict[str, Any],
               current_slice: tuple[slice, ...],
               dtype: npt.DTypeLike = np.float64,

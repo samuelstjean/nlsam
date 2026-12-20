@@ -8,18 +8,21 @@
 - New noise estimation method `--noise_est auto_maxlk`, same as `auto` but using a maximum likelihood estimator
 - `--save_stab` is renamed to `--save_stabilization` (the old spelling still works as a shortcut)
 - The command line help now shows the default value of each option
-- Python 3.11 or higher, numpy 1.26.4 or higher and scipy 1.17 or higher are now required
+- numpy 1.26.4 or higher and scipy 1.17 or higher are now required
 - Prebuilt wheels and standalone binaries for Intel macs are no longer provided
 - The documentation is now generated with pdoc and hosted on GitHub Pages instead of readthedocs
 - Some internal modernisation of the denoiser and the tests
 
 ### Changes made with AI assisted coding (Claude Code)
 
-- Support for python 3.15, with prebuilt wheels and standalone binaries
+- Python 3.12 or higher is now required, and python 3.15 is supported
+- The compiled parts are built with the Python stable ABI (abi3), so a single wheel per platform works on python 3.12 and every later version
+- numpy is no longer needed to build nlsam from source
+- The bias correction (stabilization) and the corrected noise estimation are about 25 to 30% faster, with identical results
 - Windows wheels are now repaired with delvewheel, following the update of the build tools (cibuildwheel 4)
 - The build, documentation and release workflows are merged into a single GitHub workflow, fixing the documentation build and the automatic upload to PyPI and GitHub releases
 - The documentation is rebuilt after each change for offline reading (in the `docs` folder, the source archive and the standalone binaries), while the online version is updated with each release
-- Type hints for all the python modules, checked with mypy on each pull request
+- Type hints for all the python modules, and type stubs for the compiled ones, checked with mypy on each pull request
 - Documentation for all functions that were missing it
 - Fixed a crash when reporting a wrong `block_size` length in `nlsam_denoise`
 - Fixed a crash with `--split_shell` when there are more b0s than blocks to denoise

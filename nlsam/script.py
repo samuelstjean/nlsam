@@ -3,13 +3,10 @@ import argparse
 import logging
 
 from ast import literal_eval
-from typing import cast
 
 import nibabel as nib
 import numpy as np
 import numpy.typing as npt
-
-from nibabel.spatialimages import SpatialImage
 
 from nlsam.angular_tools import read_bvals_bvecs
 from nlsam.denoiser import nlsam_denoise
@@ -37,22 +34,6 @@ Journal of Magnetic Resonance 2009; 197: 108-119.
 Automated characterization of noise distributions in diffusion MRI data.
 Medical Image Analysis, June 2020:101758. doi:10.1016/j.media.2020.101758
 """
-
-def load_image(filename: str) -> SpatialImage:
-    """Load a nifti (or other spatial) image with nibabel.
-
-    Parameters
-    ----------
-    filename : str
-        Path of the image to load.
-
-    Returns
-    -------
-    img : nibabel.spatialimages.SpatialImage
-        The image, giving access to the data, affine and header.
-    """
-    return cast(SpatialImage, nib.load(filename))
-
 
 class CustomFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawTextHelpFormatter):
     """Help formatter showing the default values while keeping the line breaks of the help messages."""
@@ -320,7 +301,7 @@ def main() -> None:
         N = 'auto'
     else:
         try:
-            N = load_image(args.N).get_fdata(caching='unchanged', dtype=np.float32)
+            N = nib.load(args.N).get_fdata(caching='unchanged', dtype=np.float32)
         except IOError:
             N = float(args.N)
 
@@ -345,7 +326,7 @@ def main() -> None:
     if args.load_sigma is not None and args.N == 'auto':
         parser.error(f'You need to pass -N explicitly when using --load_sigma sigma.nii.gz, but you passed -N {args.N}')
 
-    vol = load_image(args.input)
+    vol = nib.load(args.input)
     data = vol.get_fdata(caching='unchanged', dtype=np.float32)
     affine = vol.affine
     header = vol.header
@@ -353,14 +334,14 @@ def main() -> None:
     logger.info(f"Loading data {os.path.realpath(args.input)}")
 
     if args.mask is not None:
-        mask = load_image(args.mask).get_fdata(caching='unchanged').astype(bool)
+        mask = nib.load(args.mask).get_fdata(caching='unchanged').astype(bool)
         logger.info(f"Loading mask {os.path.realpath(args.mask)}")
     else:
         mask = np.ones(data.shape[:-1], dtype=bool)
 
     # load m_hat if we supplied the argument
     if args.load_mhat is not None:
-        m_hat = load_image(args.load_mhat).get_fdata(caching='unchanged', dtype=np.float32)
+        m_hat = nib.load(args.load_mhat).get_fdata(caching='unchanged', dtype=np.float32)
         logger.info(f"Loading m_hat {os.path.realpath(args.load_mhat)}")
         if m_hat.shape != data.shape:
             raise ValueError(f'm_hat shape {m_hat.shape} is different from data shape {data.shape}!')
@@ -389,7 +370,7 @@ def main() -> None:
     #########################
 
     if args.load_sigma is not None:
-        sigma = load_image(args.load_sigma).get_fdata(caching='unchanged', dtype=np.float32)
+        sigma = nib.load(args.load_sigma).get_fdata(caching='unchanged', dtype=np.float32)
         logger.info(f"Loading sigma {os.path.realpath(args.load_sigma)}")
 
         # If we have a bunch of 4D views, we only want a 3D array
@@ -401,7 +382,7 @@ def main() -> None:
             raise ValueError(f'data shape is {data.shape}, but sigma shape {sigma.shape} is different!')
 
     elif args.noise_maps is not None:
-        noise_maps = load_image(args.noise_maps).get_fdata(caching='unchanged', dtype=np.float32)
+        noise_maps = nib.load(args.noise_maps).get_fdata(caching='unchanged', dtype=np.float32)
         logger.info(f"Loading {os.path.realpath(args.noise_maps)} as a noise map")
 
         # Needs to be 4D

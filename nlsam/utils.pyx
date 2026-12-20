@@ -1,5 +1,4 @@
-# cython: wraparound=False, cdivision=True, boundscheck=False, language_level=3, embedsignature=True, infer_types=True
-# distutils: define_macros=NPY_NO_DEPRECATED_API=NPY_1_7_API_VERSION
+# cython: wraparound=False, cdivision=True, boundscheck=False, initializedcheck=False, language_level=3, infer_types=True, autotestdict=False
 
 import numpy as np
 

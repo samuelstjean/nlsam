@@ -1,7 +1,6 @@
 [build-system]
-requires = ["Cython>=3.0",
+requires = ["Cython>=3.1",
             "scipy>=1.17",
-            "numpy>=2.0",
             "setuptools>=78.0"]
 build-backend = "setuptools.build_meta"
 
@@ -11,20 +10,20 @@ version = '1.1'
 authors = [{name = "Samuel St-Jean"}]
 description='Implementation of "Non Local Spatial and Angular Matching : Enabling higher spatial resolution diffusion MRI datasets through adaptive denoising"'
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 keywords = ["MRI", "diffusion", "dmri", "denoising"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
     "Programming Language :: Cython",
-    "Topic :: Scientific/Engineering :: Medical Science Apps."]
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+    "Typing :: Typed"]
 dependencies = [
     'numpy>=1.26.4',
     'scipy>=1.17',
@@ -54,7 +53,7 @@ test-command = "python -m pytest --pyargs nlsam --verbose"
 
 [tool.mypy]
 files = ["nlsam"]
-python_version = "3.11"
+python_version = "3.12"
 check_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true
@@ -65,9 +64,16 @@ module = ["nlsam.angular_tools", "nlsam.bias_correction", "nlsam.denoiser", "nls
 disallow_untyped_defs = true
 
 [[tool.mypy.overrides]]
-# Cython extensions (no stubs yet) and third party packages without type information
-module = ["nlsam.stabilizer", "nlsam.utils", "spams", "autodmri.*", "joblib", "joblib.*", "scipy.*", "nibabel", "tqdm.*"]
+# Third party packages without type information
+module = ["spams", "autodmri.*", "joblib", "joblib.*", "scipy.*", "tqdm.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# nibabel.load is typed as returning a generic file image without the data and affine accessors,
+# so nibabel is treated as untyped instead of casting every loaded image
+module = ["nibabel", "nibabel.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true
 
 [[tool.mypy.overrides]]
 # The tests are plain pytest functions, only check what they call
