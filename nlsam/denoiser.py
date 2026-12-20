@@ -40,7 +40,8 @@ def nlsam_denoise(data: npt.NDArray,
                   bval_threshold: int = 25,
                   dtype: npt.DTypeLike = np.float64,
                   verbose: bool = False,
-                  gamma: float = 3.0) -> npt.NDArray:
+                  gamma: float = 3.0,
+                  batchsize: int = 500) -> npt.NDArray:
     """Main nlsam denoising function which sets up everything nicely for the local
     block denoising.
 
@@ -105,6 +106,11 @@ def nlsam_denoise(data: npt.NDArray,
 
     gamma : float, default 3.0
         Controls the inner factor of smoothing, a lower value reduces the smoothing factor
+
+    batchsize : int, default 500
+        Number of patches in each mini batch of the dictionary learning (spams.trainDL).
+        If fewer patches lie inside the mask, which only happens with very small masks,
+        it is reduced to the number of patches with a warning.
 
     Output
     -----------
@@ -227,7 +233,8 @@ def nlsam_denoise(data: npt.NDArray,
                                                           dtype=dtype,
                                                           n_cores=n_cores,
                                                           verbose=verbose,
-                                                          gamma=gamma)
+                                                          gamma=gamma,
+                                                          batchsize=batchsize)
 
     data_denoised /= divider
     return data_denoised
@@ -241,7 +248,8 @@ def local_denoise(data: npt.NDArray,
                   dtype: npt.DTypeLike = np.float64,
                   n_cores: int = -1,
                   verbose: bool = False,
-                  gamma: float | None = None) -> npt.NDArray[np.float32]:
+                  gamma: float | None = None,
+                  batchsize: int = 500) -> npt.NDArray[np.float32]:
     """Denoise a group of volumes (a b0 and its angular neighbors) with a learned dictionary.
 
     A dictionary is first learned on the patches inside the mask, then each patch is
@@ -271,6 +279,9 @@ def local_denoise(data: npt.NDArray,
         If True, log progress information and display a progress bar.
     gamma : float
         Controls the inner factor of smoothing, required by `processer`.
+    batchsize : int, default 500
+        Number of patches in each mini batch of the dictionary learning (spams.trainDL),
+        reduced to the number of patches inside the mask with a warning if there are fewer.
 
     Returns
     -------
@@ -281,7 +292,7 @@ def local_denoise(data: npt.NDArray,
     ------
     ValueError
         If there are not enough non zero patches inside the mask to learn the dictionary,
-        which needs at least 2 * prod(block_size) of them.
+        which needs at least 2 * prod(block_size) of them, or if the learned dictionary is not usable.
     """
     if verbose:
         logger.setLevel(logging.INFO)
@@ -306,7 +317,7 @@ def local_denoise(data: npt.NDArray,
     param_D['lambda1'] = 1.2 / np.sqrt(m)
     param_D['K'] = int(2 * m)
     param_D['iter'] = 150
-    param_D['batchsize'] = 500
+    param_D['batchsize'] = batchsize
     param_D['numThreads'] = n_cores
 
     mask_col = extract_patches(mask, block_size[:-1], (1, 1, 1), flatten=False)
@@ -327,10 +338,18 @@ def local_denoise(data: npt.NDArray,
     if train_data.shape[1] < n_atoms:
         raise ValueError(error)
 
+    # spams.trainDL needs at least a full mini batch of patches, fewer made it crash in the Windows CI
+    if train_data.shape[1] < batchsize:
+        logger.warning(f'Only {train_data.shape[1]} non zero patches lie inside the mask, fewer than the mini batches of '
+                       f'{batchsize} patches of the dictionary learning, the mini batch size is reduced to {train_data.shape[1]}.')
+        param_D['batchsize'] = train_data.shape[1]
+
     D = spams.trainDL(train_data, **param_D)
     D_norms = np.linalg.norm(D, axis=0, keepdims=True)
 
     if not (np.all(np.isfinite(D)) and np.all(D_norms > 0)):
+        error = (f'The learned dictionary is not usable, it has {np.sum(~np.isfinite(D))} non finite values '
+                 f'and {np.sum(D_norms == 0)} empty atoms out of {n_atoms}.')
         raise ValueError(error)
 
     D /= D_norms.astype(dtype, copy=False)

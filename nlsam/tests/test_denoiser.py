@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import nibabel as nib
@@ -11,6 +12,10 @@ from nlsam.utils import col2im_nd, im2col_nd
 
 datasets = Path(__file__).parent / 'datasets'
 rng = np.random.default_rng(1234)
+
+# The test data only hold a few hundred patches, fewer than the default mini batch size (500) of the dictionary learning,
+# a smaller one avoids the warning when it is reduced (tested in test_nlsam_denoise_batchsize)
+BATCHSIZE = 256
 
 
 @pytest.fixture(scope='module')
@@ -51,7 +56,7 @@ def _with_two_b0s(data, bvals, bvecs):
 def test_nlsam_denoise(small_dataset, options):
     data, noisy, sigma, mask, bvals, bvecs = small_dataset
 
-    denoised = nlsam_denoise(noisy.copy(), sigma, bvals, bvecs, (3, 3, 3, 5), mask=mask, n_cores=1, **options)
+    denoised = nlsam_denoise(noisy.copy(), sigma, bvals, bvecs, (3, 3, 3, 5), mask=mask, n_cores=1, batchsize=BATCHSIZE, **options)
 
     assert denoised.shape == data.shape
     assert denoised.dtype == np.float32
@@ -71,7 +76,7 @@ def test_nlsam_denoise_many_b0s(small_dataset, split_shell):
     # averaged b0s, then each b0 used in turn
     for split_b0s in [False, True]:
         denoised = nlsam_denoise(noisy.copy(), sigma, bvals, bvecs, (3, 3, 3, 5), mask=mask, n_cores=1,
-                                 split_b0s=split_b0s, split_shell=split_shell, verbose=True)
+                                 split_b0s=split_b0s, split_shell=split_shell, verbose=True, batchsize=BATCHSIZE)
         assert denoised.shape == noisy.shape
         assert np.all(np.isfinite(denoised))
 
@@ -90,7 +95,8 @@ def test_nlsam_denoise_more_b0s_than_blocks():
 
     # without subsampling, there are enough blocks for 4 b0s
     data = data[..., 2:]
-    denoised = nlsam_denoise(data, sigma, bvals[2:], bvecs[2:], (3, 3, 3, 2), split_b0s=True, subsample=False, n_cores=1)
+    denoised = nlsam_denoise(data, sigma, bvals[2:], bvecs[2:], (3, 3, 3, 2), split_b0s=True, subsample=False, n_cores=1,
+                             batchsize=BATCHSIZE)
     assert denoised.shape == data.shape
     assert np.all(np.isfinite(denoised))
 
@@ -150,7 +156,7 @@ def test_nlsam_denoise_too_few_patches(small_dataset):
     data, noisy, sigma, mask, bvals, bvecs = small_dataset
 
     # 8 slices of this mask do not have enough patches for a dictionary of 2 * 3 * 3 * 3 * 6 atoms
-    with pytest.raises(ValueError, match='non zero patches lie inside the mask'):
+    with pytest.raises(ValueError, match='dictionary of 324 atoms'):
         nlsam_denoise(noisy[:, :, :8].copy(), sigma[:, :, :8], bvals, bvecs, (3, 3, 3, 5), mask=mask[:, :, :8], n_cores=1)
 
     # same thing with an empty mask
@@ -165,7 +171,7 @@ def test_nlsam_denoise_zero_patches(small_dataset):
     noisy[:4, :4, :4] = 0
     mask = np.ones_like(mask)
 
-    denoised = nlsam_denoise(noisy, sigma, bvals, bvecs, (3, 3, 3, 5), mask=mask, n_cores=1)
+    denoised = nlsam_denoise(noisy, sigma, bvals, bvecs, (3, 3, 3, 5), mask=mask, n_cores=1, batchsize=BATCHSIZE)
 
     assert np.all(np.isfinite(denoised))
     assert_equal(denoised[:2, :2, :2], 0)
@@ -180,7 +186,7 @@ def test_local_denoise_mask_edges():
 
     block_size = np.array((3, 3, 3, 6))
     overlap = block_size - 1
-    denoised = local_denoise(noisy, block_size, overlap, np.full(mask.shape, sigma**2, dtype=np.float32), mask=mask, n_cores=1, gamma=3.)
+    denoised = local_denoise(noisy, block_size, overlap, np.full(mask.shape, sigma**2, dtype=np.float32), mask=mask, n_cores=1, gamma=3., batchsize=BATCHSIZE)
 
     # fraction of the blocks covering each voxel which are not reconstructed
     blocks_mask = im2col_nd(mask, block_size[:-1], overlap[:-1])
@@ -212,9 +218,34 @@ def test_local_denoise_mask_dtype(dtype):
     # same random draws for both runs, the denoiser itself uses the module rng
     import nlsam.denoiser
     state = nlsam.denoiser.rng.bit_generator.state
-    expected = local_denoise(data, block_size, block_size - 1, variance, mask=mask, n_cores=1, gamma=3.)
+    expected = local_denoise(data, block_size, block_size - 1, variance, mask=mask, n_cores=1, gamma=3., batchsize=BATCHSIZE)
     nlsam.denoiser.rng.bit_generator.state = state
-    denoised = local_denoise(data, block_size, block_size - 1, variance, mask=mask.astype(dtype), n_cores=1, gamma=3.)
+    denoised = local_denoise(data, block_size, block_size - 1, variance, mask=mask.astype(dtype), n_cores=1, gamma=3., batchsize=BATCHSIZE)
 
     assert_allclose(denoised, expected, rtol=1e-5, atol=1e-3)
     assert_equal(denoised[~mask], 0)
+
+
+def test_nlsam_denoise_batchsize(small_dataset, caplog):
+    # 420 patches lie inside the mask, enough for the 324 atoms but fewer than the default mini batch size,
+    # which is reduced to the number of patches with a warning
+    data, noisy, sigma, mask, bvals, bvecs = small_dataset
+
+    with caplog.at_level(logging.WARNING, logger='nlsam'):
+        denoised = nlsam_denoise(noisy.copy(), sigma, bvals, bvecs, (3, 3, 3, 5), mask=mask, n_cores=1)
+
+    assert any(record.levelno == logging.WARNING and 'mini batch size is reduced to 420' in record.getMessage()
+               for record in caplog.records)
+
+    assert denoised.shape == noisy.shape
+    assert np.all(np.isfinite(denoised))
+    assert np.corrcoef(denoised[mask].ravel(), data[mask].ravel())[0, 1] > 0.95
+
+
+def test_nlsam_denoise_more_atoms_than_patches(small_dataset):
+    # blocks of 3 * 3 * 3 * 9 (8 dwis and the b0) need 2 * 243 = 486 atoms, more than the 420 patches inside the mask,
+    # even if the mini batch size fits
+    data, noisy, sigma, mask, bvals, bvecs = small_dataset
+
+    with pytest.raises(ValueError, match='dictionary of 486 atoms'):
+        nlsam_denoise(noisy.copy(), sigma, bvals, bvecs, (3, 3, 3, 8), mask=mask, n_cores=1, batchsize=BATCHSIZE)
