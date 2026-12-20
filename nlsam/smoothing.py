@@ -1,5 +1,8 @@
+from types import EllipsisType
+
 import logging
 import numpy as np
+import numpy.typing as npt
 
 from joblib import Parallel, delayed
 from tqdm.autonotebook import tqdm
@@ -9,14 +12,27 @@ from scipy.ndimage import convolve, gaussian_filter
 logger = logging.getLogger('nlsam')
 
 
-def sh_smooth(data, bvals, bvecs, sh_order=4, b0_threshold=1.0, similarity_threshold=50, regul=0.006):
+def sh_smooth(data: npt.NDArray,
+              bvals: npt.NDArray,
+              bvecs: npt.NDArray,
+              sh_order: int = 4,
+              b0_threshold: float = 1.0,
+              similarity_threshold: float = 50,
+              regul: float = 0.006) -> npt.NDArray[np.float32]:
     """Smooth the raw diffusion signal with spherical harmonics.
 
-    data : ndarray
-        The diffusion data to smooth.
+    Each shell is fitted separately. The b0s are returned as is, or averaged if there are many of them.
 
-    gtab : gradient table object
-        Corresponding gradients table object to data.
+    Parameters
+    ----------
+    data : ndarray
+        The diffusion data to smooth, the last axis holding the N volumes.
+
+    bvals : ndarray, shape (N,)
+        The bvalues of each volume.
+
+    bvecs : ndarray, shape (3, N)
+        The gradient directions of each volume, one per column.
 
     b0_threshold : float, default 1.0
         Threshold to consider this bval as a b=0 image.
@@ -32,10 +48,15 @@ def sh_smooth(data, bvals, bvecs, sh_order=4, b0_threshold=1.0, similarity_thres
     regul : float, default 0.006
         Amount of regularization to apply to sh coefficients computation.
 
-    Return
-    ---------
-    pred_sig : ndarray
+    Returns
+    -------
+    pred_sig : ndarray, float32
         The smoothed diffusion data, fitted through spherical harmonics.
+
+    Raises
+    ------
+    ValueError
+        If similarity_threshold is higher than 200 or b0_threshold is higher than 20.
     """
 
     if similarity_threshold > 200:
@@ -83,7 +104,7 @@ def sh_smooth(data, bvals, bvecs, sh_order=4, b0_threshold=1.0, similarity_thres
     return pred_sig
 
 
-def _local_standard_deviation(arr, current_slice=None):
+def _local_standard_deviation(arr: npt.NDArray, current_slice: tuple[slice | int | EllipsisType, ...] | None = None) -> npt.NDArray[np.float32]:
     """Standard deviation estimation from local patches.
 
     Estimates the local variance on patches by using convolutions
@@ -129,7 +150,7 @@ def _local_standard_deviation(arr, current_slice=None):
     return np.sqrt(mean_squared_high_freq - mean_high_freq**2)
 
 
-def local_standard_deviation(arr, n_cores=-1, verbose=False):
+def local_standard_deviation(arr: npt.NDArray, n_cores: int = -1, verbose: bool = False) -> npt.NDArray:
     """Standard deviation estimation from local patches.
 
     The noise field is estimated by subtracting the data from it's low pass
@@ -144,8 +165,8 @@ def local_standard_deviation(arr, n_cores=-1, verbose=False):
     n_cores : int
         Number of cores to use for multiprocessing, default : all of them
 
-    verbose: int
-        If True, prints progress information. A higher number prints more often
+    verbose : bool
+        If True, displays a progress bar
 
     Returns
     -------
@@ -204,7 +225,7 @@ def local_standard_deviation(arr, n_cores=-1, verbose=False):
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-def cart2sphere(x, y, z):
+def cart2sphere(x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike) -> tuple[npt.NDArray, npt.NDArray, npt.NDArray]:
     r"""Return angles for Cartesian 3D coordinates `x`, `y`, and `z`
 
     This is the standard physics convention where `theta` is the
@@ -235,16 +256,19 @@ def cart2sphere(x, y, z):
        azimuth angle
 
     """
+    x, y, z = np.asarray(x), np.asarray(y), np.asarray(z)
     r = np.sqrt(x * x + y * y + z * z)
-    cos = np.divide(z, r, where=r > 0)
-    theta = np.arccos(cos, where=(cos >= -1) & (cos <= 1))
+    # where r == 0, cos stays at 0 and theta is set to 0 below
+    cos = np.divide(z, r, out=np.zeros(np.broadcast(z, r).shape), where=r > 0)
+    # clip rounding errors, which would otherwise give nan for |cos| slightly above 1
+    theta = np.arccos(np.clip(cos, -1, 1))
     theta = np.where(r > 0, theta, 0.0)
     phi = np.arctan2(y, x)
     r, theta, phi = np.broadcast_arrays(r, theta, phi)
     return r, theta, phi
 
 
-def sph_harm_ind_list(sh_order_max):
+def sph_harm_ind_list(sh_order_max: int) -> tuple[npt.NDArray[np.int16], npt.NDArray[np.int16]]:
     """
     Returns the order (``l``) and phase_factor (``m``) of all the symmetric
     spherical harmonics of order less then or equal to ``sh_order_max``.
@@ -275,13 +299,13 @@ def sph_harm_ind_list(sh_order_max):
     m_list = np.empty(ncoef, dtype=np.int16)
     for ii in l_range:
         m_list[offset : offset + 2 * ii + 1] = np.arange(-ii, ii + 1)
-        offset = offset + 2 * ii + 1
+        offset = offset + 2 * int(ii) + 1
 
     # makes the arrays ncoef by 1, allows for easy broadcasting later in code
     return m_list, l_list
 
 
-def real_sh_descoteaux_from_index(m_values, l_values, theta, phi):
+def real_sh_descoteaux_from_index(m_values: npt.ArrayLike, l_values: npt.ArrayLike, theta: npt.ArrayLike, phi: npt.ArrayLike) -> npt.NDArray:
     r"""Compute real spherical harmonics.
 
     The definition adopted here follows Descoteaux2007 where the
@@ -318,7 +342,8 @@ def real_sh_descoteaux_from_index(m_values, l_values, theta, phi):
         The real harmonic $Y_l^m$ sampled at ``theta`` and ``phi``.
     """
 
-    def spherical_harmonics(m_values, l_values, theta, phi):
+    def spherical_harmonics(m_values: npt.ArrayLike, l_values: npt.ArrayLike, theta: npt.ArrayLike, phi: npt.ArrayLike) -> npt.NDArray:
+        """Complex spherical harmonics, with the (m, l, theta, phi) convention of the deprecated scipy.special.sph_harm."""
         try:
             from scipy.special import sph_harm_y
             sph_harm_out = sph_harm_y(l_values, m_values, phi, theta)
@@ -328,6 +353,7 @@ def real_sh_descoteaux_from_index(m_values, l_values, theta, phi):
 
         return sph_harm_out
 
+    m_values = np.asarray(m_values)
     sh = spherical_harmonics(np.abs(m_values), l_values, phi, theta)
 
     real_sh = np.where(m_values > 0, sh.imag, sh.real)
@@ -336,7 +362,7 @@ def real_sh_descoteaux_from_index(m_values, l_values, theta, phi):
     return real_sh
 
 
-def smooth_pinv(B, L):
+def smooth_pinv(B: npt.ArrayLike, L: npt.ArrayLike) -> npt.NDArray:
     """Regularized pseudo-inverse
 
     Computes a regularized least square inverse of B
@@ -347,6 +373,7 @@ def smooth_pinv(B, L):
         Matrix to be inverted
 
     L : array_like (m,)
+        Regularization weight of each column of B
 
     Returns
     -------
@@ -361,6 +388,7 @@ def smooth_pinv(B, L):
     product.
 
     """
+    B = np.asarray(B)
     L = np.diag(L)
     inv = np.linalg.pinv(np.concatenate((B, L)))
     return inv[:, : len(B)]

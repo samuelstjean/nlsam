@@ -1,5 +1,6 @@
 import logging
 import numpy as np
+import numpy.typing as npt
 
 from nlsam.stabilizer import root_finder_loop, multiprocess_stabilization
 
@@ -9,7 +10,56 @@ from tqdm.autonotebook import tqdm
 logger = logging.getLogger('nlsam')
 
 
-def stabilization(data, m_hat, sigma, N, mask=None, clip_eta=True, return_eta=False, n_cores=-1, verbose=False):
+def stabilization(data: npt.ArrayLike,
+                  m_hat: npt.ArrayLike,
+                  sigma: npt.ArrayLike,
+                  N: npt.ArrayLike,
+                  mask: npt.ArrayLike | None = None,
+                  clip_eta: bool = True,
+                  return_eta: bool = False,
+                  n_cores: int = -1,
+                  verbose: bool = False) -> npt.NDArray[np.float32] | tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """Transform noncentral chi (or Rician) distributed data into Gaussian distributed data.
+
+    This is the bias correction framework of Koay et al. (2009), where each value is mapped
+    to a Gaussian distributed value with the same underlying signal intensity eta.
+    Each volume (last axis) is processed in parallel.
+
+    Parameters
+    ----------
+    data : ndarray, 4D
+        Noisy magnitude data to stabilize.
+    m_hat : ndarray, same shape as data
+        Initial estimation of the underlying signal used by the fixed point finder,
+        usually the data itself.
+    sigma : ndarray, 3D or 4D
+        Noise standard deviation. A 3D map is used for every volume.
+    N : ndarray or float
+        Number of coils of the acquisition (N=1 for Rician noise),
+        either as a scalar or a map broadcastable to data.
+    mask : ndarray, 3D, optional
+        Only voxels inside the mask are processed, the rest is set to 0. Default is the whole volume.
+    clip_eta : bool, default True
+        If True, eta is clipped to non negative values, since negative values are physically impossible.
+    return_eta : bool, default False
+        If True, also return the estimated signal intensity eta.
+    n_cores : int, default -1
+        Number of threads to use for parallel processing, -1 uses all of them.
+    verbose : bool, default False
+        If True, displays a progress bar.
+
+    Returns
+    -------
+    data_stabilized : ndarray, float32, same shape as data
+        The data with a Gaussian noise distribution.
+    eta : ndarray, float32, same shape as data
+        Estimated underlying signal intensity, only returned if return_eta is True.
+
+    Raises
+    ------
+    ValueError
+        If the shapes of sigma, mask or m_hat are not compatible with data.
+    """
     data = np.asarray(data)
     m_hat = np.asarray(m_hat)
     sigma = np.atleast_3d(sigma).astype(np.float32)
@@ -61,12 +111,17 @@ def stabilization(data, m_hat, sigma, N, mask=None, clip_eta=True, return_eta=Fa
     return data_stabilized
 
 
-def root_finder_sigma(data, sigma, N, mask=None, verbose=False, n_cores=-1):
+def root_finder_sigma(data: npt.ArrayLike,
+                      sigma: npt.ArrayLike,
+                      N: npt.ArrayLike,
+                      mask: npt.ArrayLike | None = None,
+                      verbose: bool = False,
+                      n_cores: int = -1) -> npt.NDArray[np.float32]:
     """Compute the local corrected standard deviation for the adaptive nonlocal
     means according to the correction factor xi.
 
-    Input
-    --------
+    Parameters
+    ----------
     data : ndarray
         Signal intensity
     sigma : ndarray
@@ -80,9 +135,9 @@ def root_finder_sigma(data, sigma, N, mask=None, verbose=False, n_cores=-1):
     n_cores : int, optional
         number of cores to use for parallel processing
 
-    Return
-    --------
-    output, ndarray
+    Returns
+    -------
+    output : ndarray
         Corrected sigma value, where sigma_gaussian = sigma / sqrt(xi)
     """
     data = np.asarray(data)

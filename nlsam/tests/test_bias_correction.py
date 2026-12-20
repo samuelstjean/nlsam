@@ -1,7 +1,8 @@
 import numpy as np
-from numpy.testing import assert_allclose, assert_array_less
+import pytest
+from numpy.testing import assert_allclose, assert_equal
 
-from nlsam.bias_correction import root_finder_sigma, multiprocess_stabilization
+from nlsam.bias_correction import root_finder_sigma, multiprocess_stabilization, stabilization
 
 rng = np.random.default_rng()
 
@@ -139,3 +140,44 @@ def test_stabilization():
     # The answer is a bit off for the last values of the final output, might be due to different numerical schemes
     assert_allclose(output[:80], answer[:80], atol=1e-2, rtol=1e-5)
     assert_allclose(eta, eta_koay, atol=1e-2, rtol=1e-6)
+
+
+def test_stabilization_wrapper():
+    shape = (4, 5, 6, 3)
+    sigma = 10.
+    eta = 100.
+    data = np.abs(eta + rng.normal(0, sigma, shape) + 1j * rng.normal(0, sigma, shape))
+    sigma_3D = np.full(shape[:-1], sigma)
+    mask = np.ones(shape[:-1], dtype=bool)
+    mask[0] = False
+
+    out = stabilization(data, data, sigma_3D, 1, mask=mask, n_cores=1, verbose=True)
+    assert out.shape == shape
+    assert out.dtype == np.float32
+    assert_equal(out[0], 0)
+
+    # At high SNR, the stabilized data is close to the original
+    assert_allclose(out[1:], data[1:], rtol=0.05)
+
+    out2, eta_out = stabilization(data, data, np.full(shape, sigma), np.ones(shape), mask=mask, return_eta=True, n_cores=1)
+    assert_allclose(out2, out)
+    assert eta_out.shape == shape
+    assert_allclose(eta_out[1:].mean(), eta, rtol=0.05)
+
+    # no mask means everything is processed
+    out3 = stabilization(data, data, sigma_3D, 1, n_cores=1)
+    assert np.all(out3[0] != 0)
+
+
+def test_stabilization_errors():
+    shape = (4, 5, 6, 3)
+    data = np.ones(shape)
+
+    with pytest.raises(ValueError, match='sigma'):
+        stabilization(data, data, np.ones((4, 5, 6, 2)), 1)
+
+    with pytest.raises(ValueError, match='mask'):
+        stabilization(data, data, np.ones(shape[:-1]), 1, mask=np.ones((4, 5, 7)))
+
+    with pytest.raises(ValueError, match='m_hat'):
+        stabilization(data, data[..., :2], np.ones(shape[:-1]), 1)

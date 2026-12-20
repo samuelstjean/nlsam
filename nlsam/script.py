@@ -3,9 +3,13 @@ import argparse
 import logging
 
 from ast import literal_eval
+from typing import cast
 
 import nibabel as nib
 import numpy as np
+import numpy.typing as npt
+
+from nibabel.spatialimages import SpatialImage
 
 from nlsam.angular_tools import read_bvals_bvecs
 from nlsam.denoiser import nlsam_denoise
@@ -34,10 +38,34 @@ Automated characterization of noise distributions in diffusion MRI data.
 Medical Image Analysis, June 2020:101758. doi:10.1016/j.media.2020.101758
 """
 
+def load_image(filename: str) -> SpatialImage:
+    """Load a nifti (or other spatial) image with nibabel.
+
+    Parameters
+    ----------
+    filename : str
+        Path of the image to load.
+
+    Returns
+    -------
+    img : nibabel.spatialimages.SpatialImage
+        The image, giving access to the data, affine and header.
+    """
+    return cast(SpatialImage, nib.load(filename))
+
+
 class CustomFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawTextHelpFormatter):
+    """Help formatter showing the default values while keeping the line breaks of the help messages."""
     pass
 
-def buildArgsParser():
+def buildArgsParser() -> argparse.ArgumentParser:
+    """Build the command line parser of nlsam_denoising.
+
+    Returns
+    -------
+    p : argparse.ArgumentParser
+        The parser for all the command line options.
+    """
 
     p = argparse.ArgumentParser(description=DESCRIPTION,
                                 epilog=EPILOG,
@@ -224,7 +252,14 @@ def buildArgsParser():
     return p
 
 
-def main():
+def main() -> None:
+    """Entry point of the nlsam_denoising command line script.
+
+    Parses the command line, estimates the noise (or loads it), stabilizes the data
+    to a Gaussian distribution and finally runs the NLSAM denoising, saving the outputs
+    (and optional intermediate maps) to disk. Invalid combinations of options exit through
+    the parser with an error message.
+    """
     parser = buildArgsParser()
     args = parser.parse_args()
 
@@ -233,6 +268,7 @@ def main():
     noise_method = args.noise_method
     verbose = args.verbose
 
+    handler: logging.Handler
     if args.logfile is not None:
         handler = logging.FileHandler(args.logfile)
         verbose = True
@@ -253,6 +289,7 @@ def main():
     if args.no_denoising:
         logger.info('Denoising disabled!')
 
+    dtype: type[np.floating]
     if args.use_f32:
         logger.info('Computations will be made using float32!')
         dtype = np.float32
@@ -278,11 +315,12 @@ def main():
                 parser.error(f'{f} already exists! Use -f or --force to overwrite it.')
 
     # Load up N or turn it into a number if it fails
+    N: str | float | npt.NDArray
     if args.N == 'auto':
         N = 'auto'
     else:
         try:
-            N = nib.load(args.N).get_fdata(caching='unchanged', dtype=np.float32)
+            N = load_image(args.N).get_fdata(caching='unchanged', dtype=np.float32)
         except IOError:
             N = float(args.N)
 
@@ -307,7 +345,7 @@ def main():
     if args.load_sigma is not None and args.N == 'auto':
         parser.error(f'You need to pass -N explicitly when using --load_sigma sigma.nii.gz, but you passed -N {args.N}')
 
-    vol = nib.load(args.input)
+    vol = load_image(args.input)
     data = vol.get_fdata(caching='unchanged', dtype=np.float32)
     affine = vol.affine
     header = vol.header
@@ -315,14 +353,14 @@ def main():
     logger.info(f"Loading data {os.path.realpath(args.input)}")
 
     if args.mask is not None:
-        mask = nib.load(args.mask).get_fdata(caching='unchanged').astype(bool)
+        mask = load_image(args.mask).get_fdata(caching='unchanged').astype(bool)
         logger.info(f"Loading mask {os.path.realpath(args.mask)}")
     else:
         mask = np.ones(data.shape[:-1], dtype=bool)
 
     # load m_hat if we supplied the argument
     if args.load_mhat is not None:
-        m_hat = nib.load(args.load_mhat).get_fdata(caching='unchanged', dtype=np.float32)
+        m_hat = load_image(args.load_mhat).get_fdata(caching='unchanged', dtype=np.float32)
         logger.info(f"Loading m_hat {os.path.realpath(args.load_mhat)}")
         if m_hat.shape != data.shape:
             raise ValueError(f'm_hat shape {m_hat.shape} is different from data shape {data.shape}!')
@@ -331,8 +369,9 @@ def main():
 
     bvals, bvecs = read_bvals_bvecs(args.bvals, args.bvecs)
 
-    if args.cores is None or args.cores > os.cpu_count():
-        n_cores = os.cpu_count()
+    max_cores = os.cpu_count() or 1
+    if args.cores is None or args.cores > max_cores:
+        n_cores = max_cores
     else:
         n_cores = args.cores
 
@@ -350,7 +389,7 @@ def main():
     #########################
 
     if args.load_sigma is not None:
-        sigma = nib.load(args.load_sigma).get_fdata(caching='unchanged', dtype=np.float32)
+        sigma = load_image(args.load_sigma).get_fdata(caching='unchanged', dtype=np.float32)
         logger.info(f"Loading sigma {os.path.realpath(args.load_sigma)}")
 
         # If we have a bunch of 4D views, we only want a 3D array
@@ -362,7 +401,7 @@ def main():
             raise ValueError(f'data shape is {data.shape}, but sigma shape {sigma.shape} is different!')
 
     elif args.noise_maps is not None:
-        noise_maps = nib.load(args.noise_maps).get_fdata(caching='unchanged', dtype=np.float32)
+        noise_maps = load_image(args.noise_maps).get_fdata(caching='unchanged', dtype=np.float32)
         logger.info(f"Loading {os.path.realpath(args.noise_maps)} as a noise map")
 
         # Needs to be 4D
@@ -384,7 +423,8 @@ def main():
         sigma = local_standard_deviation(data, n_cores=n_cores, verbose=verbose)
 
         # Compute the corrected value for each 3D volume
-        if N > 0:
+        # N can only be a number here, -N auto and a volume of N are rejected by the parser checks above
+        if isinstance(N, float) and N > 0:
             sigma = root_finder_sigma(data, sigma, N, mask=mask, verbose=verbose, n_cores=n_cores)
 
     elif noise_method == 'auto' or noise_method == 'auto_maxlk':
@@ -486,7 +526,8 @@ def main():
     return None
 
 
-def main_workaround_joblib():
+def main_workaround_joblib() -> None:
+    """Run `main`, using the threading backend of joblib when running as a frozen pyinstaller binary."""
     # Until joblib.loky support pyinstaller, we use threading instead for the frozen binaries
     import sys
     frozen = getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS')

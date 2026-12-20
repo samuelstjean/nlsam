@@ -1,8 +1,9 @@
 import numpy as np
+import pytest
 from numpy.testing import assert_array_less, assert_equal, assert_array_equal, assert_raises, assert_allclose
 
 from nlsam.stabilizer import _test_xi as xi
-from nlsam.smoothing import local_standard_deviation, real_sh_descoteaux_from_index, sph_harm_ind_list, smooth_pinv
+from nlsam.smoothing import local_standard_deviation, real_sh_descoteaux_from_index, sph_harm_ind_list, smooth_pinv, cart2sphere, sh_smooth
 
 rng = np.random.default_rng()
 
@@ -222,3 +223,80 @@ def test_smooth_pinv():
     L = np.diag(L)
     D = np.linalg.pinv(BtB + L * L) @ B.T
     assert_allclose(C, D, atol=1e-15)
+
+
+def test_local_standard_deviation_3D():
+    std = 5
+    noise = rng.normal(100, std, (30, 30, 30))
+    sigma = local_standard_deviation(noise)
+
+    assert sigma.shape == noise.shape
+    # without the bias correction of a magnitude signal, the gaussian std is recovered up to the high pass filter factor
+    assert_array_less(np.abs(std - sigma.mean() / np.sqrt(26 / 27)) / std, 0.1)
+
+
+def test_cart2sphere():
+    x = np.array([1, 0, 0, 0, 1])
+    y = np.array([0, 1, 0, 0, 1])
+    z = np.array([0, 0, 2, 0, 0])
+    r, theta, phi = cart2sphere(x, y, z)
+
+    assert_allclose(r, [1, 1, 2, 0, np.sqrt(2)])
+    assert_allclose(theta, [np.pi / 2, np.pi / 2, 0, 0, np.pi / 2])
+    assert_allclose(phi, [0, np.pi / 2, 0, 0, np.pi / 4])
+
+    # scalars are broadcasted
+    r, theta, phi = cart2sphere(0, 0, -1)
+    assert_allclose((r, theta, phi), (1, np.pi, 0))
+
+
+def _sphere_points(n):
+    # Fibonacci sphere, nearly uniform directions
+    i = np.arange(n) + 0.5
+    theta = np.arccos(1 - 2 * i / n)
+    phi = np.pi * (1 + 5**0.5) * i
+    return np.array([np.cos(phi) * np.sin(theta), np.sin(phi) * np.sin(theta), np.cos(theta)])
+
+
+def test_sh_smooth():
+    ndirs = 60
+    bvecs = np.hstack((np.zeros((3, 2)), _sphere_points(ndirs), _sphere_points(ndirs)))
+    bvals = np.hstack(([0, 0], [1000] * ndirs, [2005] * ndirs))
+
+    # a smooth signal, exactly representable with order 2 spherical harmonics, for each shell
+    x, y, z = bvecs
+    signal = np.where(bvals == 0, 1000, np.where(bvals == 1000, 300 + 50 * z**2, 200 + 30 * x * y))
+    signal = signal.astype(np.float64)
+    data = np.broadcast_to(signal, (2, 3, 4, signal.size)).copy()
+    data[..., :2] = [[[[900, 1100]]]]
+
+    smoothed = sh_smooth(data, bvals, bvecs, sh_order=4, regul=0)
+
+    assert smoothed.shape == data.shape
+    assert smoothed.dtype == np.float32
+    # b0s are averaged
+    assert_allclose(smoothed[..., :2], 1000)
+    # the dwis are recovered
+    assert_allclose(smoothed[..., 2:], data[..., 2:], rtol=1e-4)
+
+    # noise gets removed by the fit
+    noisy = data + rng.normal(0, 10, data.shape)
+    noisy[..., :2] = 1000
+    smoothed = sh_smooth(noisy, bvals, bvecs, sh_order=4)
+    assert np.abs(smoothed - data)[..., 2:].mean() < np.abs(noisy - data)[..., 2:].mean()
+
+    # a single b0 is kept as is
+    smoothed = sh_smooth(data[..., 1:], bvals[1:], bvecs[:, 1:], sh_order=4)
+    assert_allclose(smoothed[..., 0], 1100)
+
+
+def test_sh_smooth_errors():
+    data = np.ones((2, 2, 2, 3))
+    bvals = np.array([0, 1000, 1000])
+    bvecs = np.eye(3)
+
+    with pytest.raises(ValueError, match='similarity_threshold'):
+        sh_smooth(data, bvals, bvecs, similarity_threshold=250)
+
+    with pytest.raises(ValueError, match='b0_threshold'):
+        sh_smooth(data, bvals, bvecs, b0_threshold=25)

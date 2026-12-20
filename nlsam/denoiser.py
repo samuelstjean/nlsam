@@ -1,5 +1,8 @@
 import logging
 
+from collections.abc import Sequence
+from typing import Any
+
 import numpy as np
 import numpy.typing as npt
 
@@ -22,7 +25,7 @@ def nlsam_denoise(data: npt.NDArray,
                   sigma: npt.NDArray,
                   bvals: npt.NDArray,
                   bvecs: npt.NDArray,
-                  block_size: tuple,
+                  block_size: Sequence[int] | npt.NDArray[np.integer],
                   mask: npt.NDArray | None = None,
                   is_symmetric: bool = False,
                   n_cores: int = -1,
@@ -119,7 +122,7 @@ def nlsam_denoise(data: npt.NDArray,
         raise ValueError(f'data shape is {data.shape}, but sigma shape {sigma.shape} is different!')
 
     if len(block_size) != len(data.shape):
-        raise ValueError(f'Block shape {data.shape} and data shape {block_size.shape} are not of the same length')
+        raise ValueError(f'Block shape {tuple(block_size)} and data shape {data.shape} are not of the same length')
 
     if not ((dtype == np.float32) or (dtype == np.float64)):
         raise ValueError(f'dtype should be either np.float32 or np.float64, but is {dtype}')
@@ -159,6 +162,7 @@ def nlsam_denoise(data: npt.NDArray,
     if split_shell:
         logger.info('Data will be split in neighborhoods for each shells separately.')
         neighbors = split_per_shell(bvals, bvecs, angular_size, dwis, is_symmetric=is_symmetric, bval_threshold=bval_threshold)
+        full_indexes = [x for shell in neighbors for x in shell]
 
         if subsample:
             for n in range(len(neighbors)):
@@ -198,14 +202,14 @@ def nlsam_denoise(data: npt.NDArray,
     to_denoise = np.empty(data.shape[:-1] + (angular_size + 1,), dtype=dtype)
 
     for i, idx in enumerate(indexes, start=1):
-        b0_loc = tuple((next(split_b0s_idx),))
-        to_denoise[..., 0] = data[..., b0_loc].squeeze()
+        b0_idx = (int(next(split_b0s_idx)),)
+        to_denoise[..., 0] = data[..., b0_idx].squeeze()
         to_denoise[..., 1:] = data[..., idx]
-        divider[list(b0_loc + idx)] += 1
+        divider[list(b0_idx + idx)] += 1
 
-        logger.info(f'Now denoising volumes {np.hstack((b0_loc, idx))} / block {i} out of {len(indexes)}.')
+        logger.info(f'Now denoising volumes {np.hstack((b0_idx, idx))} / block {i} out of {len(indexes)}.')
 
-        data_denoised[..., b0_loc + idx] += local_denoise(to_denoise,
+        data_denoised[..., b0_idx + idx] += local_denoise(to_denoise,
                                                           b0_block_size,
                                                           overlap,
                                                           variance,
@@ -219,8 +223,50 @@ def nlsam_denoise(data: npt.NDArray,
     data_denoised /= divider
     return data_denoised
 
-def local_denoise(data, block_size, overlap, variance, n_iter=10, mask=None,
-                  dtype=np.float64, n_cores=-1, verbose=False, gamma=None):
+def local_denoise(data: npt.NDArray,
+                  block_size: Sequence[int] | npt.NDArray[np.integer],
+                  overlap: Sequence[int] | npt.NDArray[np.integer],
+                  variance: npt.NDArray,
+                  n_iter: int = 10,
+                  mask: npt.NDArray | None = None,
+                  dtype: npt.DTypeLike = np.float64,
+                  n_cores: int = -1,
+                  verbose: bool = False,
+                  gamma: float | None = None) -> npt.NDArray[np.float32]:
+    """Denoise a group of volumes (a b0 and its angular neighbors) with a learned dictionary.
+
+    A dictionary is first learned on the patches inside the mask, then each patch is
+    reconstructed with a reweighted l1 sparse coding using that dictionary
+    (see `processer`). Slabs along the third axis are processed in parallel.
+
+    Parameters
+    ----------
+    data : ndarray, 4D
+        The volumes to denoise, the last axis holding the b0 followed by the angular neighbors.
+    block_size : sequence of int, length 4
+        Patch size, the last value being the number of volumes in data.
+    overlap : sequence of int, length 4
+        Overlap between neighboring patches along each axis.
+    variance : ndarray, 3D
+        Noise variance at each voxel.
+    n_iter : int, default 10
+        Maximum number of iterations for the reweighted l1 solver.
+    mask : ndarray, 3D, optional
+        Only patches mostly inside the mask are used and reconstructed. Default is the whole volume.
+    dtype : np.float32 or np.float64, default np.float64
+        Precision to use for inner computations.
+    n_cores : int, default -1
+        Number of processes to use, -1 uses all of them.
+    verbose : bool, default False
+        If True, log progress information and display a progress bar.
+    gamma : float
+        Controls the inner factor of smoothing, required by `processer`.
+
+    Returns
+    -------
+    data_subset : ndarray, float32, same shape as data
+        The denoised volumes.
+    """
     if verbose:
         logger.setLevel(logging.INFO)
 
@@ -231,12 +277,12 @@ def local_denoise(data, block_size, overlap, variance, n_iter=10, mask=None,
     X = extract_patches(data, block_size, [1, 1, 1, block_size[-1]]).reshape(-1, m).T
 
     # Solving for D
-    param_alpha = {}
+    param_alpha: dict[str, Any] = {}
     param_alpha['pos'] = True
     param_alpha['mode'] = 1
     param_alpha['numThreads'] = 1
 
-    param_D = {}
+    param_D: dict[str, Any] = {}
     param_D['verbose'] = False
     param_D['posAlpha'] = True
     param_D['posD'] = True
@@ -295,8 +341,62 @@ def local_denoise(data, block_size, overlap, variance, n_iter=10, mask=None,
     return data_subset
 
 
-def processer(data, mask, variance, block_size, overlap, param_alpha, current_slice,
-              dtype=np.float64, n_iter=10, gamma=3.0, tau=1, tolerance=1e-5):
+def processer(data: npt.NDArray,
+              mask: npt.NDArray,
+              variance: npt.NDArray,
+              block_size: Sequence[int] | npt.NDArray[np.integer],
+              overlap: Sequence[int] | npt.NDArray[np.integer],
+              param_alpha: dict[str, Any],
+              current_slice: tuple[slice, ...],
+              dtype: npt.DTypeLike = np.float64,
+              n_iter: int = 10,
+              gamma: float | None = 3.0,
+              tau: float = 1,
+              tolerance: float = 1e-5) -> npt.NDArray:
+    """Reconstruct the patches of one slab of data with a reweighted l1 sparse coding.
+
+    This is the function run in parallel by `local_denoise`. Each patch is coded on the
+    dictionary `param_alpha['D']` by iteratively solving a weighted lasso, where the
+    regularization depends on the local noise variance, then the patches are put back together.
+
+    Parameters
+    ----------
+    data : ndarray, 4D
+        The full volumes to denoise, only `data[current_slice]` is processed.
+    mask : ndarray, 3D
+        Only patches with more than half of their voxels inside the mask are reconstructed.
+    variance : ndarray, 3D
+        Noise variance at each voxel.
+    block_size : sequence of int, length 4
+        Patch size, the last value being the number of volumes in data.
+    overlap : sequence of int, length 4
+        Overlap between neighboring patches along each axis.
+    param_alpha : dict
+        Parameters passed to `spams.lassoWeighted`, which must contain the dictionary as 'D'.
+        The keys 'L' and 'lambda1' are set by this function.
+    current_slice : tuple of slices
+        The slab of the volumes to process.
+    dtype : np.float32 or np.float64, default np.float64
+        Precision to use for inner computations.
+    n_iter : int, default 10
+        Maximum number of iterations for the reweighted l1 solver.
+    gamma : float, default 3.0
+        Controls the inner factor of smoothing, a lower value reduces the smoothing factor.
+    tau : float, default 1
+        Power applied to the coefficients when computing the weights of the next iteration.
+    tolerance : float, default 1e-5
+        A patch has converged when its coefficients change by less than tolerance.
+
+    Returns
+    -------
+    out : ndarray, same shape as data[current_slice]
+        The denoised slab, or zeros if no patch lies inside the mask.
+
+    Raises
+    ------
+    ValueError
+        If gamma is None.
+    """
 
     # Fetch the current slice for parallel processing since now the arrays are dumped and read from disk
     # instead of passed around as smaller slices by the function to 'increase performance'
@@ -306,7 +406,7 @@ def processer(data, mask, variance, block_size, overlap, param_alpha, current_sl
     variance = variance[current_slice]
 
     if gamma is None:
-        error = f'gamma should be set to a value but is None (default: 3.0)'
+        error = 'gamma should be set to a value but is None (default: 3.0)'
         raise ValueError(error)
 
     orig_shape = data.shape

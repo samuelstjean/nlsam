@@ -15,6 +15,16 @@ requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 keywords = ["MRI", "diffusion", "dmri", "denoising"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Cython",
+    "Topic :: Scientific/Engineering :: Medical Science Apps."]
 dependencies = [
     'numpy>=1.26.4',
     'scipy>=1.17',
@@ -23,6 +33,10 @@ dependencies = [
     'autodmri>=0.2.1',
     'spams-bin>=2.6.12',
     'tqdm>=4.56']
+
+[project.optional-dependencies]
+test = ["pytest", "pytest-cov"]
+typing = ["mypy"]
 
 [project.urls]
 homepage = "https://github.com/samuelstjean/nlsam"
@@ -37,3 +51,25 @@ skip = ["*musllinux*", "cp3??t-*"]
 archs = ["auto64"]
 test-requires = ["pytest"]
 test-command = "python -m pytest --pyargs nlsam --verbose"
+
+[tool.mypy]
+files = ["nlsam"]
+python_version = "3.11"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+# The pure Python modules must be fully annotated, the tests need not be
+module = ["nlsam.angular_tools", "nlsam.bias_correction", "nlsam.denoiser", "nlsam.smoothing", "nlsam.script"]
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+# Cython extensions (no stubs yet) and third party packages without type information
+module = ["nlsam.stabilizer", "nlsam.utils", "spams", "autodmri.*", "joblib", "joblib.*", "scipy.*", "nibabel", "tqdm.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# The tests are plain pytest functions, only check what they call
+module = ["nlsam.tests.*"]
+check_untyped_defs = false
