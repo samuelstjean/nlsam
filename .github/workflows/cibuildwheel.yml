@@ -1,10 +1,18 @@
-name: Build and upload to PyPI
+name: Build, test and release
 
 on:
   pull_request:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
   release:
     types:
       - published
+
+# Jobs that need more (pages, trusted publishing, release assets) ask for it themselves.
+permissions:
+  contents: read
 
 jobs:
   build_wheels:
@@ -13,25 +21,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-14]
+        os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
       - uses: actions/checkout@v7
 
+      - name: Mac os deployment target
+        if: runner.os == 'macOS'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
+
+      # The extensions use the stable ABI, so a single cp312-abi3 wheel is built per platform.
+      # cibuildwheel then reuses it and runs the tests (see [tool.cibuildwheel] in pyproject.toml)
+      # on every later CPython, including 3.15, and checks it with abi3audit.
       - name: Build wheels
-        uses: pypa/cibuildwheel@v3.2.0
+        uses: pypa/cibuildwheel@v4.4.0
 
       - uses: actions/setup-python@v7
         name: Install Python
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
-      - name: Test against oldest supported numpy version
+      - name: Test against oldest supported numpy and scipy versions
         shell: bash
         run: |
-            python -m pip install ./wheelhouse/*cp311*.whl
-            python -m pip install numpy==1.26.4 scipy==1.17 pytest
-            pytest --pyargs nlsam --verbose
+            # Installed together so pip picks dependencies compatible with the oldest versions,
+            # and pip check fails the step on any conflict instead of only printing it
+            python -m pip install ./wheelhouse/*cp312*.whl numpy==2.0.0 scipy==1.17.0 pytest
+            python -m pip check
+            # Run outside the repository, where the nlsam source folder (without the compiled modules)
+            # would be imported instead of the installed wheel
+            cd "$RUNNER_TEMP"
+            python -m pytest --pyargs nlsam --verbose -m "not slow"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -47,7 +67,7 @@ jobs:
       - uses: actions/setup-python@v7
         name: Install Python
         with:
-          python-version: '3.13'
+          python-version: '3.15'
 
       - name: Build sdist
         run: |
@@ -64,14 +84,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-22.04, windows-2022, macos-14]
+        os: [ubuntu-22.04, windows-2022, macos-latest]
     steps:
+      - name: Mac os deployment target
+        if: runner.os == 'macOS'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         name: Install Python
         with:
-          python-version: '3.13'
+          python-version: '3.15'
 
       - name: Get pyinstaller
         shell: bash
@@ -94,33 +118,107 @@ jobs:
                 README.md
                 LICENSE
                 example/*
+                docs/
+
+  type_check:
+    name: Type check with mypy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        name: Install Python
+        with:
+          python-version: '3.15'
+
+      - name: Run mypy
+        run: |
+          python -m pip install -e '.[typing]'
+          mypy
+          # the stubs of the compiled modules must match them
+          python -m mypy.stubtest nlsam.stabilizer nlsam.utils
 
   build_doc:
     name: Build docs
     needs: build_wheels
     runs-on: ubuntu-latest
     steps:
-     - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-     - uses: actions/setup-python@v7
-       name: Install Python
-       with:
-         python-version: '3.13'
+      - uses: actions/setup-python@v7
+        name: Install Python
+        with:
+          python-version: '3.15'
 
-     - name: Make doc
-       run: |
-         python -m pip install pdoc
-         python -m pip install wheelhouse/*cp313*.whl
-         pdoc nlsam/ !nlsam.tests -o docs/ --math
+      # Each job runs on a fresh machine, so fetch the wheels built by build_wheels.
+      - uses: actions/download-artifact@v8
+        with:
+          name: cibw-nlsam_ubuntu-latest
+          path: wheelhouse
 
-     - uses: actions/upload-pages-artifact@v5
-       with:
-         path: docs/
+      - name: Make doc
+        run: |
+          python -m pip install pdoc
+          python -m pip install wheelhouse/*cp312-abi3-manylinux*x86_64*.whl
+          rm -rf docs/
+          # Run from another folder with the module name: given a path, or run where the
+          # nlsam/ source folder is visible, pdoc imports the sources, which lack the compiled modules.
+          mkdir -p "$RUNNER_TEMP/pdoc" && cd "$RUNNER_TEMP/pdoc"
+          pdoc nlsam '!nlsam.tests' -o "$GITHUB_WORKSPACE/docs/" --math
+
+      # For the offline copy committed to the repository by commit_doc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docs-html
+          path: docs/
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/
+
+  # After a merge, keep the docs/ folder of the repository up to date for offline reading.
+  # The online version is only updated by deploy_doc when a release is published.
+  commit_doc:
+    name: Commit updated docs
+    needs: build_doc
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: commit-doc
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Replace docs/ with the new build
+        run: rm -rf docs/
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: docs-html
+          path: docs/
+
+      # A push made from inside a workflow does not start a new workflow run, so this cannot loop
+      - name: Commit and push if the docs changed
+        run: |
+          git add --all docs/
+          if git diff --cached --quiet; then
+            echo "Documentation is already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update documentation for ${GITHUB_SHA::7}"
+          git pull --rebase origin master
+          git push origin HEAD:master
 
   # Deploy the artifact to GitHub pages.
   # This is a separate job so that only actions/deploy-pages has the necessary permissions.
   deploy_doc:
-    needs: build_sdist
+    name: Deploy docs
+    needs: build_doc
+    if: github.event_name == 'release' && github.event.action == 'published'
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -132,3 +230,28 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+
+  upload_pypi:
+    name: Publish to PyPI and GitHub release
+    needs: [build_wheels, build_sdist]
+    if: github.event_name == 'release' && github.event.action == 'published'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write  # mandatory for PyPI trusted publishing
+      contents: write  # for softprops/action-gh-release
+    steps:
+      - name: Download builds
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: cibw-*
+          merge-multiple: true
+
+      - name: Upload to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+      - name: Publish to GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*

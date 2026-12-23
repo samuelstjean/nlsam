@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose, assert_equal
 
 from nlsam.angular_tools import angular_neighbors, _angle, greedy_set_finder, split_per_shell, read_bvals_bvecs
@@ -102,3 +103,78 @@ def test_read_bvals_bvecs():
 
     assert_allclose(norm[nonzeros], 1.0)
     assert_allclose(norm[zeros], 0)
+
+
+def test_angular_neighbors_repeated_vectors():
+    # With repeated directions, the vector itself may not be the first sorted index,
+    # but it must never be returned as its own neighbor
+    vectors = [[1, 0, 0],
+               [1, 0, 0],
+               [1, 0, 0],
+               [0, 1, 0]]
+    neighbors = angular_neighbors(vectors, 2)
+
+    assert_equal(neighbors.shape, (4, 2))
+    for i, n in enumerate(neighbors):
+        assert i not in n
+
+    assert_equal(np.sort(neighbors[0]), [1, 2])
+    assert_equal(np.sort(neighbors[1]), [0, 2])
+    assert_equal(np.sort(neighbors[2]), [0, 1])
+
+
+def test_angle_wrong_shape():
+    with pytest.raises(ValueError):
+        _angle([[0, 0, 1, 0], [1, 0, 0, 0]])
+
+
+def test_greedy_set_finder_covers_everything():
+    sets = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 2)]
+    out = greedy_set_finder(sets)
+    covered = set().union(*out)
+    assert covered == {0, 1, 2, 3}
+    assert len(out) == 2
+    assert greedy_set_finder([]) == []
+
+
+def test_read_bvals_bvecs_transposed(tmp_path):
+    bvals = np.array([0, 1000, 1000, 2000])
+    bvecs = np.array([[0, 0, 0],
+                      [2, 0, 0],
+                      [0, 1, 0],
+                      [0, 0, 5]], dtype=float)
+    fbvals = tmp_path / 'bvals'
+    fbvecs_rows = tmp_path / 'bvecs_rows'
+    fbvecs_cols = tmp_path / 'bvecs_cols'
+
+    np.savetxt(fbvals, bvals[None])
+    np.savetxt(fbvecs_rows, bvecs.T)
+    np.savetxt(fbvecs_cols, bvecs)
+
+    for fbvecs in [fbvecs_rows, fbvecs_cols]:
+        out_bvals, out_bvecs = read_bvals_bvecs(fbvals, fbvecs)
+        assert_equal(out_bvals, bvals)
+        assert_equal(out_bvecs.shape, (4, 3))
+        assert_allclose(out_bvecs, [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]])
+
+
+def test_read_bvals_bvecs_errors(tmp_path):
+    fbvals = tmp_path / 'bvals'
+    fbvecs = tmp_path / 'bvecs'
+    np.savetxt(fbvals, np.zeros((1, 4)))
+
+    # not 3 components
+    np.savetxt(fbvecs, np.ones((4, 4)))
+    with pytest.raises(ValueError, match='three rows'):
+        read_bvals_bvecs(fbvals, fbvecs)
+
+    # bvals on many rows
+    np.savetxt(fbvals, np.zeros((2, 4)))
+    np.savetxt(fbvecs, np.ones((4, 3)))
+    with pytest.raises(ValueError, match='one row'):
+        read_bvals_bvecs(fbvals, fbvecs)
+
+    # mismatched number of bvals and bvecs
+    np.savetxt(fbvals, np.zeros((1, 5)))
+    with pytest.raises(ValueError, match='do not correspond'):
+        read_bvals_bvecs(fbvals, fbvecs)

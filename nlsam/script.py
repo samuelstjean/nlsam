@@ -6,6 +6,7 @@ from ast import literal_eval
 
 import nibabel as nib
 import numpy as np
+import numpy.typing as npt
 
 from nlsam.angular_tools import read_bvals_bvecs
 from nlsam.denoiser import nlsam_denoise
@@ -35,9 +36,17 @@ Medical Image Analysis, June 2020:101758. doi:10.1016/j.media.2020.101758
 """
 
 class CustomFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawTextHelpFormatter):
+    """Help formatter showing the default values while keeping the line breaks of the help messages."""
     pass
 
-def buildArgsParser():
+def buildArgsParser() -> argparse.ArgumentParser:
+    """Build the command line parser of nlsam_denoising.
+
+    Returns
+    -------
+    p : argparse.ArgumentParser
+        The parser for all the command line options.
+    """
 
     p = argparse.ArgumentParser(description=DESCRIPTION,
                                 epilog=EPILOG,
@@ -78,7 +87,7 @@ def buildArgsParser():
                            help='Number of angular neighbors used for denoising.')
 
     optionals.add_argument('-m', '--mask', metavar='file', required=True,
-                           help='Path to a binary mask. Only the data inside the mask will be reconstructed and used for estimation.\n'
+                           help='Path to a binary mask. Only the data inside the mask will be reconstructed and used for estimation, voxels outside the mask are set to 0.\n'
                            'This is now a required input to prevent sampling (and reconstructing) background noise instead of the data.')
 
     optionals.add_argument('--b0_threshold', metavar='int', default=10, type=int,
@@ -224,7 +233,14 @@ def buildArgsParser():
     return p
 
 
-def main():
+def main() -> None:
+    """Entry point of the nlsam_denoising command line script.
+
+    Parses the command line, estimates the noise (or loads it), stabilizes the data
+    to a Gaussian distribution and finally runs the NLSAM denoising, saving the outputs
+    (and optional intermediate maps) to disk. Invalid combinations of options exit through
+    the parser with an error message.
+    """
     parser = buildArgsParser()
     args = parser.parse_args()
 
@@ -233,6 +249,7 @@ def main():
     noise_method = args.noise_method
     verbose = args.verbose
 
+    handler: logging.Handler
     if args.logfile is not None:
         handler = logging.FileHandler(args.logfile)
         verbose = True
@@ -253,6 +270,7 @@ def main():
     if args.no_denoising:
         logger.info('Denoising disabled!')
 
+    dtype: type[np.floating]
     if args.use_f32:
         logger.info('Computations will be made using float32!')
         dtype = np.float32
@@ -278,6 +296,7 @@ def main():
                 parser.error(f'{f} already exists! Use -f or --force to overwrite it.')
 
     # Load up N or turn it into a number if it fails
+    N: str | float | npt.NDArray
     if args.N == 'auto':
         N = 'auto'
     else:
@@ -331,8 +350,9 @@ def main():
 
     bvals, bvecs = read_bvals_bvecs(args.bvals, args.bvecs)
 
-    if args.cores is None or args.cores > os.cpu_count():
-        n_cores = os.cpu_count()
+    max_cores = os.cpu_count() or 1
+    if args.cores is None or args.cores > max_cores:
+        n_cores = max_cores
     else:
         n_cores = args.cores
 
@@ -384,7 +404,8 @@ def main():
         sigma = local_standard_deviation(data, n_cores=n_cores, verbose=verbose)
 
         # Compute the corrected value for each 3D volume
-        if N > 0:
+        # N can only be a number here, -N auto and a volume of N are rejected by the parser checks above
+        if isinstance(N, float) and N > 0:
             sigma = root_finder_sigma(data, sigma, N, mask=mask, verbose=verbose, n_cores=n_cores)
 
     elif noise_method == 'auto' or noise_method == 'auto_maxlk':
@@ -486,7 +507,8 @@ def main():
     return None
 
 
-def main_workaround_joblib():
+def main_workaround_joblib() -> None:
+    """Run `main`, using the threading backend of joblib when running as a frozen pyinstaller binary."""
     # Until joblib.loky support pyinstaller, we use threading instead for the frozen binaries
     import sys
     frozen = getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS')

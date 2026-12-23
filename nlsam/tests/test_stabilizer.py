@@ -1,8 +1,10 @@
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose, assert_equal
 from itertools import product
 
-from nlsam.stabilizer import _test_marcumq_cython, _test_beta
+from nlsam.stabilizer import _test_marcumq_cython, _test_beta, _test_fixed_point_k, _test_xi_from_hyp1f1, _test_k, _test_root_finder
+from nlsam.stabilizer import root_finder_loop, multiprocess_stabilization
 from nlsam.stabilizer import _test_xi as xi
 from nlsam.stabilizer import _test_fixed_point_finder as fixed_point_finder
 from nlsam.stabilizer import _test_chi_to_gauss as chi_to_gauss
@@ -319,3 +321,92 @@ def test_marcumq_octave():
 
     for (a, b), q in zip(product(A, B), Q):
         assert_allclose(_test_marcumq_cython(a, b, M), q, atol=1e-4, rtol=1e-6)
+
+
+# Values from root_finder_loop before the hyp1f1 and beta values were reused, for r in r_values and sigma = 1
+r_values = [0.5, 1.5, 2.0, 3.0, 5.0, 10.0, 30.0]
+corrected_sigma = {1: [1.5263997316360474, 1.5263997316360474, 1.2845498323440552, 1.0459880828857422, 1.0113928318023682, 1.0025750398635864, 1.0],
+                   4: [1.4381506443023682, 1.4381506443023682, 1.4381506443023682, 1.4381506443023682, 1.1091433763504028, 1.0190805196762085, 1.0019621849060059],
+                   12: [1.4217888116836548, 1.4217888116836548, 1.4217888116836548, 1.4217888116836548, 1.4217888116836548, 1.0756423473358154, 1.0065510272979736]}
+
+
+@pytest.mark.parametrize('N', [1, 4, 12])
+def test_root_finder_loop(N):
+    r = np.array(r_values)
+    out = root_finder_loop(r, np.ones_like(r), np.full_like(r, N))
+    assert isinstance(out, np.ndarray)
+    assert out.dtype == np.float32
+    assert_equal(out, np.array(corrected_sigma[N], dtype=np.float32))
+
+    # sigma scales the output, inputs can mix float32 and float64
+    out = root_finder_loop((3 * r).astype(np.float32), np.full_like(r, 3), np.full(r.shape, N, dtype=np.float32))
+    assert_allclose(out, 3 * np.array(corrected_sigma[N]), rtol=1e-6)
+
+    # below the lower bound, the gaussian SNR is 0
+    assert_allclose(out[0], 3 / np.sqrt(xi(0, 1, N)), rtol=1e-6)
+
+
+@pytest.mark.parametrize('N', [1, 2, 4, 12, 32])
+def test_root_finder(N):
+    lower_bound = np.sqrt(2 * N / xi(0, 1, N) - 1)
+    assert _test_root_finder(lower_bound * 0.9, N) == 0
+
+    for r in [lower_bound * 1.5, 10., 30.]:
+        if r < lower_bound:
+            continue
+
+        theta = _test_root_finder(r, N, max_iter=1000, eps=1e-10)
+        assert theta > 0
+        # theta is the fixed point of k
+        assert_allclose(_test_k(theta, N, r), theta, rtol=1e-8, atol=1e-8)
+        # the root finder output is the gaussian SNR used in root_finder_loop
+        expected = 1 / np.sqrt(xi(_test_root_finder(r, N), 1, N))
+        assert_allclose(root_finder_loop(np.array([r]), np.ones(1), np.array([float(N)]))[0], expected, rtol=1e-6)
+
+
+def test_xi_from_hyp1f1():
+    from scipy.special import hyp1f1, gamma
+
+    for eta, sigma, N in product([0, 0.5, 2, 10, 50, 500], [1e-16, 0.5, 1, 4, 40], [1, 2, 3.5, 4, 8, 12, 32, 64]):
+        h1f1 = hyp1f1(-0.5, N, -eta**2 / (2 * sigma**2))
+        beta_N = np.sqrt(2) * gamma(N + 0.5) / gamma(N)
+        assert_allclose(_test_xi_from_hyp1f1(eta, sigma, N, h1f1, beta_N), xi(eta, sigma, N), rtol=1e-12, atol=1e-12)
+
+    # early returns at high SNR or null sigma
+    assert _test_xi_from_hyp1f1(1000, 1, 1, np.nan, np.nan) == 1
+    assert _test_xi_from_hyp1f1(10, 0, 1, np.nan, np.nan) == 1
+
+
+def test_fixed_point_k():
+    for m_hat, sigma, N in product([15, 50, 650], [4, 40], [1, 4, 12]):
+        eta = fixed_point_finder(m_hat, sigma, N, clip_eta=False, max_iter=1000, eps=1e-12)
+        # only check the positive branch, negative eta are the mirror of the fixed point
+        if eta > 0:
+            assert_allclose(_test_fixed_point_k(eta, m_hat, sigma, N), eta, rtol=1e-6)
+
+
+def test_multiprocess_stabilization():
+    shape = (3, 4, 5)
+    data = np.full(shape, 100, dtype=np.float32)
+    sigma = np.full(shape, 10, dtype=np.float64)
+    N = np.ones(shape, dtype=np.float32)
+    mask = np.ones(shape, dtype=bool)
+    mask[0] = False
+    sigma[1, 0] = 0
+
+    out, eta = multiprocess_stabilization(data, data.astype(np.float64), mask, sigma, N)
+    assert isinstance(out, np.ndarray) and isinstance(eta, np.ndarray)
+    assert out.dtype == np.float32 and eta.dtype == np.float64
+
+    # outside the mask or where sigma is 0, nothing is done
+    assert_equal(out[0], 0)
+    assert_equal(eta[0], 0)
+    assert_equal(out[1, 0], 0)
+
+    inside = mask & (sigma > 0)
+    assert_allclose(eta[inside], fixed_point_finder(100, 10, 1))
+    assert_allclose(out[inside], chi_to_gauss(100, fixed_point_finder(100, 10, 1), 10, 1), rtol=1e-6)
+
+    # a uint8 mask works too
+    out2, _ = multiprocess_stabilization(data, data, mask.astype(np.uint8), sigma, N)
+    assert_equal(out2, out)

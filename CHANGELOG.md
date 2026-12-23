@@ -1,5 +1,42 @@
 # Changelog
 
+## [1.1] - Unreleased
+
+### Changes
+
+- New option `--gamma` to control the inner smoothing factor of the denoising (default 3.0), a lower value reduces the smoothing
+- New noise estimation method `--noise_est auto_maxlk`, same as `auto` but using a maximum likelihood estimator
+- `--save_stab` is renamed to `--save_stabilization` (the old spelling still works as a shortcut)
+- The command line help now shows the default value of each option
+- numpy 2.0 or higher and scipy 1.17 or higher are now required
+- Prebuilt wheels and standalone binaries for Intel macs are no longer provided
+- The documentation is now generated with pdoc and hosted on GitHub Pages instead of readthedocs
+- Some internal modernisation of the denoiser and the tests
+
+### Changes made with AI assisted coding (Claude Code)
+
+- Python 3.12 or higher is now required, and python 3.15 is supported
+- The compiled parts are built with the Python stable ABI (abi3), so a single wheel per platform works on python 3.12 and every later version
+- numpy is no longer needed to build nlsam from source
+- The bias correction (stabilization) and the corrected noise estimation are about 25 to 30% faster, with identical results
+- Windows wheels are now repaired with delvewheel, following the update of the build tools (cibuildwheel 4)
+- The build, documentation and release workflows are merged into a single GitHub workflow, fixing the documentation build and the automatic upload to PyPI and GitHub releases
+- The documentation is rebuilt after each change for offline reading (in the `docs` folder, the source archive and the standalone binaries), while the online version is updated with each release
+- Type hints for all the python modules, and type stubs for the compiled ones, checked with mypy on each pull request
+- Documentation for all functions that were missing it
+- Fixed a crash when reporting a wrong `block_size` length in `nlsam_denoise`
+- Fixed a crash with `--split_shell` when there are more b0s than blocks to denoise
+- Fixed `im2col_nd` and `col2im_nd` accepting a negative overlap, ignoring the overlap of 4D arrays, failing to pad 4D arrays and writing past the end of the output for blocks which do not fit exactly; they now only accept 3D and 4D arrays
+- Fixed `cart2sphere` possibly returning uninitialized values for vectors (nearly) aligned with the z axis
+- Fixed the number of cores when the operating system cannot report it
+- A clear error is now raised when the mask holds too few patches to learn the dictionary, instead of returning NaNs, and patches of zeros inside the mask are no longer used for training (they also produced NaNs)
+- Fixed the voxels at the edge of the mask being too dark (by about 40 to 60% on the test data): the blocks mostly outside the mask, which are not reconstructed, were averaged in as zeros
+- The denoised output is now 0 outside the mask, where it was previously a partial reconstruction from the blocks overlapping the edge of the mask
+- The dictionary is now always learned in float64, also with `--use_f32` (only the training patches are converted): in float32, the dictionary learning left most atoms empty on macOS (arm64), which were then divided by zero into NaN atoms
+- New `batchsize` parameter of `nlsam_denoise` and `local_denoise` (default 500) for the dictionary learning, reduced with a warning when fewer patches than one mini batch lie inside the mask, which made spams crash on Windows
+- Many new tests, bringing the test coverage of the python modules from 83% to 98%
+- The tests now write their outputs in a temporary folder instead of the installed package
+
 ## [1.0] - 2025-11-17
 
 - Some internal rework for faster processing by an order of magnitude
