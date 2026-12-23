@@ -161,7 +161,10 @@ jobs:
           python -m pip install pdoc
           python -m pip install wheelhouse/*cp312-abi3-manylinux*x86_64*.whl
           rm -rf docs/
-          pdoc nlsam/ !nlsam.tests -o docs/ --math
+          # Run from another folder with the module name: given a path, or run where the
+          # nlsam/ source folder is visible, pdoc imports the sources, which lack the compiled modules.
+          mkdir -p "$RUNNER_TEMP/pdoc" && cd "$RUNNER_TEMP/pdoc"
+          pdoc nlsam '!nlsam.tests' -o "$GITHUB_WORKSPACE/docs/" --math
 
       # For the offline copy committed to the repository by commit_doc
       - uses: actions/upload-artifact@v7
